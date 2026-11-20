@@ -1,11 +1,12 @@
 # CLAUDE.md
 
 FilmSim 카메라 앱의 필름 색감(238종)과 Lightroom 프로필(23종)을 브라우저에서 사진(JPG, PNG, Sony ARW)에 입혀 보는 정적 웹 페이지입니다.
+사진 한 장을 미리보며 저장하거나, 폴더 안 사진 전체를 ZIP으로 받을 수 있습니다.
 사용법과 파일 설명은 `README.md`에 있습니다. 이 파일에는 코드를 고칠 때 지켜야 할 것만 적습니다.
 
 ## 실행
 
-- 빌드, 서버, 패키지 설치가 없습니다. `index.html`을 브라우저로 직접 엽니다(`file://`).
+- 빌드, 서버, 패키지 설치가 없습니다. `FilmSim_Web.html`을 브라우저로 직접 엽니다(`file://`).
 - 인터넷 없이 동작해야 합니다. CDN이나 외부 라이브러리를 넣지 말고, 필요한 것은 직접 작성합니다.
 - 스크립트는 `<script src>` 네 개(`films.js`, `lr.js`, `raw.js`, `app.js`)뿐입니다. `file://`에서는 ES 모듈과 `fetch`가 막히므로 쓰지 않습니다.
 
@@ -13,11 +14,12 @@ FilmSim 카메라 앱의 필름 색감(238종)과 Lightroom 프로필(23종)을 
 
 손으로 쓰는 코드:
 
-- `app.js`: 화면 동작 전부(IIFE 하나). 구역은 `// ----` 주석으로 나뉩니다: look maths, Lightroom looks, images, preview, film list, open / save, wiring.
-  필름 적용은 `paint()` 하나로 합니다. `t`가 있는 필름은 `applyLut`, 나머지는 `tables`/`apply`로 갑니다.
+- `app.js`: 화면 동작 전부(IIFE 하나). 구역은 `// ----` 주석으로 나뉩니다:
+  look maths, Lightroom looks, images, preview, film list, open / save, folder to ZIP, wiring.
 - `raw.js`: Sony ARW 현상(IIFE 하나, `window.SonyRaw`). TIFF 구조, SR2 암호 블록(화이트밸런스, 블랙·화이트 레벨),
   손실(ARW2)·무손실(무손실 JPEG 타일)·비압축 RAW, Malvar-He-Cutler 디모자이크, 기종별 색 행렬(`CAMERAS`),
-  카메라 미리보기 JPEG의 밝기 분포에 맞춘 톤 커브. `app.js`의 `openRaw()`가 부르고, 현상에 실패하면 미리보기 JPEG로 엽니다.
+  카메라 미리보기 JPEG의 밝기 분포에 맞춘 톤 커브.
+- `FilmSim_Web.html`, `style.css`: 페이지와 꾸밈.
 
 생성 파일(**손으로 고치지 않습니다**):
 
@@ -37,23 +39,37 @@ FilmSim 카메라 앱의 필름 색감(238종)과 Lightroom 프로필(23종)을 
 
 ## 색 계산
 
+- 필름 적용은 `paint()` 하나로 합니다. `t`가 있는 필름(Lightroom)은 `applyLut`, 나머지는 `tables`/`apply`로 갑니다.
 - **`tables`, `apply`는 카메라 앱 `FilmLook.java`를 그대로 옮긴 것이고, Java 결과와 비트 단위로 같게 맞춰 두었습니다.**
   반올림, 시프트(`>> 14`), 정수 테이블 방식을 바꾸지 마세요. 속도 개선도 결과가 1비트라도 달라지면 안 됩니다.
-- `applyLut`(Lightroom)은 비트 단위로 맞출 기준이 없습니다. 대신 `Math.pow`로 정확히 계산한 값과 최대 1단계 차이,
+- `applyLut`은 비트 단위로 맞출 기준이 없습니다. 대신 `Math.pow`로 정확히 계산한 값과 최대 1단계 차이,
   강도 0%에서 모든 색이 원본 그대로가 되도록 맞춰 두었습니다. 1D 표(`lutCurves`)나 보간을 바꾸면 이 두 가지를 다시 확인합니다.
   흑백 프로필(ACROS)을 입히면 컬러 패치가 회색이 나와야 합니다(표 축 순서 확인용).
 - `raw.js`는 손실 압축 ILCE-7 파일 하나로만 실제 확인했습니다. 무손실 JPEG 해독은 직접 만든 인코더 출력으로만 확인했고,
   `CAMERAS`의 ILCE-7 외 행렬은 실제 파일로 검증하지 않았습니다. 다른 기종 파일이 생기면 카메라 미리보기와 색을 비교해 봅니다.
 
-## 고칠 때 주의할 점
+## 화면 상태
 
 - 브랜드 순서는 `app.js`의 `BRAND_ORDER`에서 정합니다(지금은 Lightroom이 맨 앞). 목록에 없는 브랜드는 맨 뒤에 데이터 순서로 붙습니다.
 - 필름 선택은 `state.picked`(저장할 필름들, 고른 순서)와 `state.film`(미리보기에 보이는 필름)으로 나뉩니다.
   선택을 바꾼 뒤에는 `refresh()`로 썸네일 표시와 저장 버튼을 맞추고, 미리보기는 `show()`/`render()`로 갱신합니다.
 - `state.image`는 `<img>`(JPG, PNG) 또는 `<canvas>`(현상한 ARW)입니다. 둘 다 `drawImage`로 그리고, 크기는 `sizeOf()`로 읽습니다.
-- 여러 장 저장은 필름마다 JPEG를 따로 내려받습니다(사이에 400ms 간격). ZIP으로 묶는 방식은 사용자가 원하지 않아 되돌렸습니다.
+  다 쓴 사진은 `release()`로 비웁니다(원본 크기 사진은 장당 수백 MB를 쓰므로 바로 비워야 합니다).
+- ARW는 `loadRaw()`가 엽니다(`open()`과 `batch()`가 같이 씀). 현상에 실패하면 파일 속 미리보기 JPEG를 돌려주고 `preview: true`로 알립니다.
+
+## 저장
+
+- 사진 한 장을 필름마다 원본 크기 JPEG(품질 0.92)로 만드는 일은 `eachFilm()`이 합니다. 파일 이름은 `outName()`이 정합니다.
+- **저장**(`save()`)은 필름마다 JPEG를 따로 내려받습니다(사이에 400ms 간격). 여기에 ZIP을 쓰는 방식은 사용자가 원하지 않아 되돌렸습니다.
+- **폴더 일괄 저장**(`batch()`)은 사용자가 요청해서 ZIP으로 받습니다. 폴더 구조를 ZIP 안에 그대로 두고, 겹치는 이름에는 ` (2)`를 붙입니다.
+  ZIP은 `Zip`이 직접 만들고(무압축, UTF-8 이름, CRC32), `ZIP_LIMIT`(2GB)을 넘으면 다음 ZIP으로 나눕니다. ZIP64는 쓰지 않습니다.
+- 진행 표시는 `busyOn()`/`busyOff()`, 취소는 `cancelled` 플래그, 겹쳐 실행 막기는 `saving` 플래그입니다.
+
+## 고칠 때 주의할 점
+
 - 코드 스타일: `var`와 `function`을 쓰는 ES5 위주(파일 읽기와 저장에만 `async/await`). 화면 문구는 한국어, 코드 주석은 영어입니다.
 - 휴대폰 화면(`@media (max-width: 820px)`)도 지원합니다. Ctrl/Shift 클릭처럼 키보드가 필요한 기능에는 터치용 대안을 둡니다.
+  폴더를 고를 수 없는 브라우저에서는 `#folder` 입력이 여러 파일 선택으로 동작합니다.
 - 동작을 바꾸면 `README.md`의 사용법도 같이 고칩니다.
 
 ## 확인 방법
@@ -61,13 +77,16 @@ FilmSim 카메라 앱의 필름 색감(238종)과 Lightroom 프로필(23종)을 
 자동 테스트는 없습니다. 고친 뒤 최소한 다음을 확인합니다.
 
 - `node --check app.js`, `node --check raw.js`로 문법 확인(`--check`는 파일 하나만 봅니다).
-- 화면 동작은 헤드리스 Chrome으로 확인합니다. 확인용 HTML을 프로젝트 밖(scratchpad)에 만들어 `index.html`을 `<iframe>`으로 띄우고,
-  iframe의 `HTMLAnchorElement.prototype.click`을 바꿔 다운로드 이름을 기록한 뒤 결과를 `<pre>`에 적습니다.
-  사진은 `DataTransfer`로 만든 `drop` 이벤트로 넣습니다. ARW 같은 바이너리는 `XMLHttpRequest`에
-  `overrideMimeType('text/plain; charset=x-user-defined')`로 읽어 `File`로 만듭니다.
+- 화면 동작은 헤드리스 Chrome으로 확인합니다. 확인용 HTML을 프로젝트 밖(scratchpad)에 만들어 `FilmSim_Web.html`을 `<iframe>`으로 띄우고,
+  iframe의 `HTMLAnchorElement.prototype.click`(다운로드 이름과 blob 주소 기록)과 `alert`를 바꾼 뒤 결과를 `<pre>`에 적습니다.
   ```
-  chrome --headless=new --disable-gpu --allow-file-access-from-files --virtual-time-budget=60000 --dump-dom file:///.../test.html
+  chrome --headless=new --disable-gpu --allow-file-access-from-files --virtual-time-budget=120000 --dump-dom file:///.../test.html
   ```
-  헤드리스에서는 `requestAnimationFrame`이 드물게 돌아 캡션 같은 화면 갱신이 늦게 보일 수 있습니다. 결과는 고정 시간 대신 조건이 맞을 때까지 기다려서 읽습니다.
-  결과 그림은 `canvas.toDataURL()`을 `<pre>`에 적어 파일로 꺼내 눈으로 봅니다.
+  - 사진 한 장은 `DataTransfer`로 만든 `drop` 이벤트로 넣습니다.
+  - 폴더는 `webkitRelativePath`를 `Object.defineProperty`로 단 `File`들을 `#folder` 입력의 `files`에 넣고 `change`를 보냅니다.
+  - ARW 같은 바이너리는 `XMLHttpRequest`에 `overrideMimeType('text/plain; charset=x-user-defined')`로 읽어 `File`로 만듭니다.
+  - 받은 ZIP은 blob 주소를 `fetch`해 항목, CRC, JPEG 시작·끝을 검사하고, base64로 꺼내 .NET `ZipFile`로도 풀어 봅니다.
+    ZIP 나누기는 `ZIP_LIMIT`을 작게 바꾼 `app.js` 사본으로 확인합니다.
+  - 헤드리스에서는 `requestAnimationFrame`이 드물게 돌아 화면 갱신이 늦게 보일 수 있습니다. 결과는 고정 시간 대신 조건이 맞을 때까지 기다려서 읽습니다.
+  - 결과 그림은 `canvas.toDataURL()`을 `<pre>`에 적어 파일로 꺼내 눈으로 봅니다.
 - 변환 도구를 고쳤다면 Java판과 브라우저판 출력이 같은지 비교합니다(브라우저판은 `#dir` 입력의 `files`를 `Object.defineProperty`로 채우고 `change`를 보냄).

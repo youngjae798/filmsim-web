@@ -455,13 +455,14 @@
 
   // ---------------------------------------------------------------- open / save
 
-  /** Develops a Sony ARW file (raw.js) into a full-size canvas. Falls back to the JPEG preview inside the file. */
-  async function openRaw(file) {
-    var busy = $('busy');
-    busy.textContent = 'RAW 여는 중…';
-    busy.hidden = false;
+  function isRaw(file) {
+    return !!(window.SonyRaw && window.SonyRaw.isRaw(file.name));
+  }
+
+  /** Develops a Sony ARW file (raw.js) into a full-size canvas: {img, preview}. preview is true when only
+   *  the JPEG preview inside the file could be read. img is null when nothing could be read. */
+  async function loadRaw(file) {
     try {
-      await pause(30);   // let the overlay paint before the long decode
       var info = window.SonyRaw.open(await file.arrayBuffer());
       var prev = null;
       if (info.preview) {
@@ -474,30 +475,39 @@
           var c = canvas(out.width, out.height);
           c.getContext('2d').putImageData(new ImageData(out.data, out.width, out.height), 0, 0);
           if (prev) URL.revokeObjectURL(prev.src);
-          return c;
+          return { img: c, preview: false };
         } catch (e) {
           console.warn('raw develop failed', e);
         }
       }
-      if (prev) {
-        var s = sizeOf(prev);
-        alert('이 RAW 파일의 원본 데이터는 읽지 못해, 파일에 들어 있는 미리보기(' + s.w + '×' + s.h + ')로 엽니다.');
-        return prev;
-      }
+      if (prev) return { img: prev, preview: true };
     } catch (e) {
       console.warn('raw open failed', e);
-    } finally {
-      busy.hidden = true;
     }
-    return null;
+    return { img: null, preview: false };
+  }
+
+  /** Frees what an opened photo holds: the object URL of an <img>, the pixels of a canvas. */
+  function release(img) {
+    if (!img) return;
+    if (img.src) URL.revokeObjectURL(img.src);
+    else img.width = img.height = 0;
   }
 
   async function open(file) {
-    if (!file) return;
+    if (!file || saving) return;
     var img = null;
-    if (window.SonyRaw && window.SonyRaw.isRaw(file.name)) {
-      img = await openRaw(file);
+    if (isRaw(file)) {
+      busyOn('RAW 여는 중…');
+      await pause(30);   // let the overlay paint before the long decode
+      var r = await loadRaw(file);
+      busyOff();
+      img = r.img;
       if (!img) { alert('이 RAW 파일을 열 수 없습니다.\nSony ARW 파일만 열 수 있습니다. 다른 RAW는 JPG로 바꿔서 열어 주세요.'); return; }
+      if (r.preview) {
+        var ps = sizeOf(img);
+        alert('이 RAW 파일의 원본 데이터는 읽지 못해, 파일에 들어 있는 미리보기(' + ps.w + '×' + ps.h + ')로 엽니다.');
+      }
     } else {
       try {
         img = await decode(file);
@@ -506,7 +516,7 @@
         return;
       }
     }
-    if (state.image && state.image.src) URL.revokeObjectURL(state.image.src);
+    if (state.image && state.image !== img) release(state.image);
     state.image = img;
     state.base = file.name ? file.name.replace(/\.[^.]+$/, '') : 'photo';
     state.previewSrc = pixels(img, PREVIEW_MAX);
@@ -541,39 +551,222 @@
     setTimeout(function () { URL.revokeObjectURL(a.href); }, 10000);
   }
 
-  var saving = false;
+  var saving = false, cancelled = false;
+
+  function busyOn(text, cancellable) {
+    $('busyText').textContent = text;
+    $('cancel').hidden = !cancellable;
+    $('busy').hidden = false;
+  }
+
+  function busyOff() {
+    $('busy').hidden = true;
+  }
+
+  /** "photo_Kodak Portra 400 60%.jpg" */
+  function outName(base, film, strength) {
+    return safe(base + '_' + label(film) + (strength < 100 ? ' ' + strength + '%' : '')) + '.jpg';
+  }
+
+  /** Puts img at full size through each film in turn; each(film, jpegBlob) gets the result (null if encoding failed). */
+  async function eachFilm(img, films, strength, each) {
+    var s = sizeOf(img), c = canvas(s.w, s.h);
+    try {
+      var x = c.getContext('2d', { willReadFrequently: true });
+      x.drawImage(img, 0, 0);
+      var src = x.getImageData(0, 0, s.w, s.h);
+      // one film: work in place to keep memory low; several: keep the original pixels for every pass
+      var out = films.length > 1 ? x.createImageData(s.w, s.h) : src;
+      for (var i = 0; i < films.length && !cancelled; i++) {
+        paint(src.data, out.data, films[i], strength);
+        x.putImageData(out, 0, 0);
+        var blob = await new Promise(function (r) { c.toBlob(r, 'image/jpeg', 0.92); });
+        if ((await each(films[i], blob, i)) === false) break;
+      }
+    } finally {
+      c.width = c.height = 0;
+    }
+  }
 
   /** Writes one full-size JPEG per picked film, in the order they were picked. */
   async function save() {
     var films = state.picked.slice(), strength = state.strength;
     if (!state.image || !films.length || saving) return;
     saving = true;
-    var busy = $('busy');
-    busy.textContent = '저장하는 중…';
-    busy.hidden = false;
+    cancelled = false;
+    busyOn('저장하는 중…');
     try {
       await pause(30);   // let the "saving" overlay paint before the long full-size pass
-      var s = sizeOf(state.image), c = canvas(s.w, s.h);
-      var x = c.getContext('2d', { willReadFrequently: true });
-      x.drawImage(state.image, 0, 0);
-      var src = x.getImageData(0, 0, s.w, s.h);
-      // one film: work in place to keep memory low; several: keep the original pixels for every pass
-      var out = films.length > 1 ? x.createImageData(s.w, s.h) : src;
-      for (var i = 0; i < films.length; i++) {
-        if (films.length > 1) { busy.textContent = '저장하는 중… ' + (i + 1) + ' / ' + films.length; await pause(30); }
-        paint(src.data, out.data, films[i], strength);
-        x.putImageData(out, 0, 0);
-        var blob = await new Promise(function (r) { c.toBlob(r, 'image/jpeg', 0.92); });
-        if (!blob) { alert('저장하지 못했습니다. 사진이 이 브라우저에서 다루기에 너무 클 수 있습니다.'); return; }
-        download(blob, safe(state.base + '_' + label(films[i]) + (strength < 100 ? ' ' + strength + '%' : '')) + '.jpg');
-        if (i < films.length - 1) await pause(400);   // browsers drop downloads fired too close together
-      }
+      await eachFilm(state.image, films, strength, async function (film, blob, i) {
+        if (!blob) { alert('저장하지 못했습니다. 사진이 이 브라우저에서 다루기에 너무 클 수 있습니다.'); return false; }
+        download(blob, outName(state.base, film, strength));
+        if (i < films.length - 1) {
+          busyOn('저장하는 중… ' + (i + 2) + ' / ' + films.length);
+          await pause(400);   // browsers drop downloads fired too close together
+        }
+      });
     } catch (e) {
       alert('저장하지 못했습니다: ' + e.message);
     } finally {
-      busy.hidden = true;
+      busyOff();
       saving = false;
     }
+  }
+
+  // ---------------------------------------------------------------- folder to ZIP
+
+  var CRC_TABLE = null;
+
+  function crc32(bytes) {
+    if (!CRC_TABLE) {
+      CRC_TABLE = new Int32Array(256);
+      for (var n = 0; n < 256; n++) {
+        var c = n;
+        for (var k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+        CRC_TABLE[n] = c;
+      }
+    }
+    var crc = -1;
+    for (var i = 0, len = bytes.length; i < len; i++) crc = CRC_TABLE[(crc ^ bytes[i]) & 255] ^ (crc >>> 8);
+    return (crc ^ -1) >>> 0;
+  }
+
+  var ZIP_LIMIT = 2000 * 1024 * 1024;   // start a new ZIP before this size (plain ZIP offsets stop at 4 GB)
+
+  /** A ZIP archive with stored (uncompressed) entries: JPEGs do not shrink any further. Names are UTF-8. */
+  function Zip() {
+    this.parts = [];
+    this.entries = [];
+    this.size = 0;
+    var d = new Date();
+    this.time = d.getHours() << 11 | d.getMinutes() << 5 | d.getSeconds() >> 1;
+    this.date = (Math.max(1980, d.getFullYear()) - 1980) << 9 | (d.getMonth() + 1) << 5 | d.getDate();
+  }
+
+  Zip.prototype.fits = function (bytes) {
+    return !this.entries.length || this.size + bytes + 1024 < ZIP_LIMIT && this.entries.length < 65000;
+  };
+
+  Zip.prototype.add = async function (name, blob) {
+    var crc = crc32(new Uint8Array(await blob.arrayBuffer()));
+    var nb = new TextEncoder().encode(name);
+    var h = new DataView(new ArrayBuffer(30));
+    h.setUint32(0, 0x04034b50, true);
+    h.setUint16(4, 20, true);
+    h.setUint16(6, 0x0800, true);   // UTF-8 names
+    h.setUint16(8, 0, true);        // stored
+    h.setUint16(10, this.time, true);
+    h.setUint16(12, this.date, true);
+    h.setUint32(14, crc, true);
+    h.setUint32(18, blob.size, true);
+    h.setUint32(22, blob.size, true);
+    h.setUint16(26, nb.length, true);
+    this.entries.push({ name: nb, crc: crc, size: blob.size, offset: this.size });
+    this.parts.push(h, nb, blob);
+    this.size += 30 + nb.length + blob.size;
+  };
+
+  Zip.prototype.blob = function () {
+    var dir = [], dirSize = 0, self = this;
+    this.entries.forEach(function (e) {
+      var h = new DataView(new ArrayBuffer(46));
+      h.setUint32(0, 0x02014b50, true);
+      h.setUint16(4, 20, true);
+      h.setUint16(6, 20, true);
+      h.setUint16(8, 0x0800, true);
+      h.setUint16(10, 0, true);
+      h.setUint16(12, self.time, true);
+      h.setUint16(14, self.date, true);
+      h.setUint32(16, e.crc, true);
+      h.setUint32(20, e.size, true);
+      h.setUint32(24, e.size, true);
+      h.setUint16(28, e.name.length, true);
+      h.setUint32(42, e.offset, true);
+      dir.push(h, e.name);
+      dirSize += 46 + e.name.length;
+    });
+    var end = new DataView(new ArrayBuffer(22));
+    end.setUint32(0, 0x06054b50, true);
+    end.setUint16(8, this.entries.length, true);
+    end.setUint16(10, this.entries.length, true);
+    end.setUint32(12, dirSize, true);
+    end.setUint32(16, this.size, true);
+    return new Blob(this.parts.concat(dir, [end]), { type: 'application/zip' });
+  };
+
+  var PHOTO = /\.(jpe?g|png|webp|gif|bmp|avif)$/i;
+
+  /** Every photo in a folder (sub-folders too) through every picked film at the current strength, into one ZIP.
+   *  Paths inside the ZIP follow the folder; a ZIP past ZIP_LIMIT is closed and the next one started. */
+  async function batch(fileList) {
+    var films = state.picked.slice(), strength = state.strength;
+    if (saving) return;
+    if (!films.length) { alert('먼저 오른쪽 목록에서 적용할 필름을 고르세요.'); return; }
+    var files = Array.prototype.filter.call(fileList, function (f) {
+      return !/^\._/.test(f.name) && (PHOTO.test(f.name) || isRaw(f));
+    }).map(function (f) {
+      var parts = (f.webkitRelativePath || f.name).replace(/\\/g, '/').split('/');
+      return { file: f, top: parts.length > 1 ? parts[0] : '', path: parts.slice(parts.length > 1 ? 1 : 0).join('/') };
+    }).sort(function (a, b) { return a.path < b.path ? -1 : a.path > b.path ? 1 : 0; });
+    if (!files.length) { alert('고른 폴더에 열 수 있는 사진(JPG, PNG, ARW 등)이 없습니다.'); return; }
+
+    saving = true;
+    cancelled = false;
+    var zipBase = safe((files[0].top || '사진') + '_' + (films.length === 1 ? label(films[0]) : '필름 ' + films.length + '종') +
+      (strength < 100 ? ' ' + strength + '%' : ''));
+    var zip = new Zip(), zips = 0, written = 0, failed = [], previews = [], used = {};
+    function flush(last) {
+      if (!zip.entries.length) return;
+      zips++;
+      download(zip.blob(), zipBase + (last && zips === 1 ? '' : ' (' + zips + ')') + '.zip');
+      zip = new Zip();
+    }
+    try {
+      for (var i = 0; i < files.length && !cancelled; i++) {
+        var f = files[i];
+        busyOn('폴더 적용 중… ' + (i + 1) + ' / ' + files.length + '\n' + f.path, true);
+        await pause(30);
+        var img = null;
+        if (isRaw(f.file)) {
+          var r = await loadRaw(f.file);
+          img = r.img;
+          if (r.preview) previews.push(f.path);
+        } else {
+          try { img = await decode(f.file); } catch (e) { img = null; }
+        }
+        if (!img) { failed.push(f.path); continue; }
+        var dir = f.path.indexOf('/') >= 0 ? f.path.slice(0, f.path.lastIndexOf('/') + 1) : '';
+        var base = f.file.name.replace(/\.[^.]+$/, '');
+        try {
+          await eachFilm(img, films, strength, async function (film, blob) {
+            if (!blob) { failed.push(f.path); return false; }
+            // a.jpg and a.png in one folder would give the same name
+            var name = dir + outName(base, film, strength), n = 2;
+            while (used[name.toLowerCase()]) name = dir + outName(base + ' (' + n++ + ')', film, strength);
+            used[name.toLowerCase()] = true;
+            if (!zip.fits(blob.size)) { flush(false); await pause(400); }
+            await zip.add(name, blob);
+            written++;
+          });
+        } catch (e) {
+          console.warn('batch failed on', f.path, e);
+          failed.push(f.path);
+        } finally {
+          release(img);
+        }
+      }
+      if (!cancelled) flush(true);
+    } finally {
+      busyOff();
+      saving = false;
+    }
+    var msg = cancelled ? '취소했습니다.' + (zips ? ' 이미 받은 ZIP ' + zips + '개까지만 저장됐습니다.' : ' ZIP을 만들지 않았습니다.') :
+      !written ? '저장한 사진이 없습니다.' :
+      '사진 ' + (files.length - failed.length) + '장에 필름 ' + films.length + '종을 적용해 ' + written + '장을 ' +
+      (zips > 1 ? 'ZIP ' + zips + '개로' : 'ZIP으로') + ' 저장했습니다.';
+    if (failed.length) msg += '\n\n열지 못해 건너뛴 파일 ' + failed.length + '개:\n' + failed.slice(0, 10).join('\n') + (failed.length > 10 ? '\n…' : '');
+    if (previews.length) msg += '\n\nRAW 원본을 읽지 못해 미리보기 크기로 저장한 파일 ' + previews.length + '개:\n' + previews.slice(0, 10).join('\n');
+    if (cancelled || failed.length || previews.length || zips > 1) alert(msg);
   }
 
   // ---------------------------------------------------------------- wiring
@@ -587,6 +780,13 @@
 
   $('file').addEventListener('change', function (e) { open(e.target.files[0]); e.target.value = ''; });
   $('save').addEventListener('click', save);
+  $('batch').addEventListener('click', function () {
+    if (saving) return;
+    if (!state.picked.length) { alert('먼저 오른쪽 목록에서 적용할 필름을 고르세요.'); return; }
+    $('folder').click();
+  });
+  $('folder').addEventListener('change', function (e) { var fs = Array.prototype.slice.call(e.target.files); e.target.value = ''; batch(fs); });
+  $('cancel').addEventListener('click', function () { cancelled = true; $('busyText').textContent = '취소하는 중…'; });
 
   var cmp = $('compare');
   ['pointerdown'].forEach(function (t) { cmp.addEventListener(t, function () { compare(true); }); view.addEventListener(t, function () { compare(true); }); });
@@ -643,7 +843,7 @@
   });
 
   if (!FILMS.length) {
-    $('empty').innerHTML = '<p class="big">films.js를 불러오지 못했습니다</p><p>index.html과 같은 폴더에 films.js가 있어야 합니다.</p>';
+    $('empty').innerHTML = '<p class="big">films.js를 불러오지 못했습니다</p><p>FilmSim_Web.html과 같은 폴더에 films.js가 있어야 합니다.</p>';
     return;
   }
   state.thumbSrc = chart();

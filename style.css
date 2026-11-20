@@ -105,8 +105,13 @@ body {
   display: flex;
   align-items: center;
   justify-content: center;
+  flex-direction: column;
+  gap: 14px;
   background: rgba(0, 0, 0, .45);
   font-size: 16px;
+  text-align: center;
+  white-space: pre-line;
+  z-index: 2;
 }
 
 .panel {
