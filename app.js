@@ -1,9 +1,10 @@
 // FilmSim Web: applies the camera app's film looks to a photo in the browser.
-// The look maths is a straight port of app/src/com/filmsim/app/FilmLook.java (tone curve, then 3x3 matrix).
+// The look maths is a straight port of app/src/com/filmsim/app/FilmLook.java (tone curve, then 3x3 matrix);
+// Lightroom looks (lr.js) use their 3D RGB table instead.
 (function () {
   'use strict';
 
-  var FILMS = window.FILMS || [];
+  var FILMS = (window.FILMS || []).concat(window.LR_FILMS || []);
   var PREVIEW_MAX = 1800;   // long side of the on-screen preview
   var THUMB_MAX = 240;      // long side of the film thumbnails
   var ALL = '전체';
@@ -74,6 +75,131 @@
       dst[p + 2] = (t[1536 + r] + t[1792 + g] + t[2048 + b]) >> 14;
       dst[p + 3] = 255;
     }
+  }
+
+  // ---------------------------------------------------------------- Lightroom looks (3D RGB table)
+  // Looks from LR/*.xmp (lr.js): a d x d x d table in ProPhoto RGB with gamma 1.8, applied as Camera Raw does:
+  // the sRGB photo is moved into the table's space, looked up with tetrahedral interpolation,
+  // blended with its input by the strength (Camera Raw's Amount), clipped and moved back to sRGB.
+
+  function mul3(a, b) {
+    var o = [];
+    for (var i = 0; i < 3; i++) for (var j = 0; j < 3; j++) o.push(a[i * 3] * b[j] + a[i * 3 + 1] * b[3 + j] + a[i * 3 + 2] * b[6 + j]);
+    return o;
+  }
+
+  function inv3(m) {
+    var a = m[4] * m[8] - m[5] * m[7], b = m[5] * m[6] - m[3] * m[8], c = m[3] * m[7] - m[4] * m[6];
+    var det = m[0] * a + m[1] * b + m[2] * c;
+    return [a, m[2] * m[7] - m[1] * m[8], m[1] * m[5] - m[2] * m[4],
+      b, m[0] * m[8] - m[2] * m[6], m[2] * m[3] - m[0] * m[5],
+      c, m[1] * m[6] - m[0] * m[7], m[0] * m[4] - m[1] * m[3]].map(function (v) { return v / det; });
+  }
+
+  // linear sRGB (Bradford-adapted to D50) and linear ProPhoto RGB to XYZ D50
+  var SRGB_XYZ = [0.4360747, 0.3850649, 0.1430804, 0.2225045, 0.7168786, 0.0606169, 0.0139322, 0.0971045, 0.7141733];
+  var PRO_XYZ = [0.7976749, 0.1351917, 0.0313534, 0.2880402, 0.7118741, 0.0000857, 0, 0, 0.8252100];
+  var TO_PRO = mul3(inv3(PRO_XYZ), SRGB_XYZ), TO_SRGB = mul3(inv3(SRGB_XYZ), PRO_XYZ);
+
+  /** ProPhoto gamma 1.8 encoding with Camera Raw's toe: a cubic from slope 32 at 0 into the power curve. */
+  function gamma18(x) {
+    var x1 = 8.2118790552e-4, y1 = 0.019310851, s0 = 32, s1 = 13.064306598;
+    if (x > x1) return Math.pow(x, 1 / 1.8);
+    var b = x / x1, c = 1 - b;
+    return s0 * x1 * b * c * c + (y1 * (2 - b + c) - s1 * x1 * c) * b * b;
+  }
+
+  var LUT_N = 65536;   // 1D lookups are indexed by value * LUT_N, rounded
+  var lin8 = null, toGamma, fromGamma, toSrgb8;
+
+  /** 1D tables for the sRGB and gamma 1.8 encodings, made on first use. */
+  function lutCurves() {
+    if (lin8) return;
+    lin8 = new Float64Array(256);
+    for (var i = 0; i < 256; i++) {
+      var v = i / 255;
+      lin8[i] = v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+    }
+    toGamma = new Float64Array(LUT_N + 1);
+    fromGamma = new Float64Array(LUT_N + 1);
+    toSrgb8 = new Uint8Array(LUT_N + 1);
+    for (i = 0; i <= LUT_N; i++) {
+      var x = i / LUT_N;
+      toGamma[i] = gamma18(x);
+      toSrgb8[i] = Math.round(255 * (x <= 0.0031308 ? 12.92 * x : 1.055 * Math.pow(x, 1 / 2.4) - 0.055));
+    }
+    // fromGamma inverts gamma18; below the toe it is found by bisection
+    var y1 = gamma18(8.2118790552e-4);
+    for (i = 0; i <= LUT_N; i++) {
+      var y = i / LUT_N;
+      if (y > y1) { fromGamma[i] = Math.pow(y, 1.8); continue; }
+      var lo = 0, hi = 8.2118790552e-4;
+      for (var k = 0; k < 40; k++) { var mid = (lo + hi) / 2; if (gamma18(mid) < y) lo = mid; else hi = mid; }
+      fromGamma[i] = (lo + hi) / 2;
+    }
+  }
+
+  var luts = new Map();
+
+  /** The film's table as 0..1 floats: entry ((r * d + g) * d + b) * 3 + channel. */
+  function lutOf(film) {
+    var t = luts.get(film);
+    if (!t) {
+      var bin = atob(film.t);
+      t = new Float32Array(bin.length / 2);
+      for (var i = 0; i < t.length; i++) t[i] = (bin.charCodeAt(2 * i) | (bin.charCodeAt(2 * i + 1) << 8)) / 65535;
+      luts.set(film, t);
+    }
+    return t;
+  }
+
+  function clamp01(v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
+
+  /** src and dst are RGBA byte arrays (may be the same one). */
+  function applyLut(src, dst, film, strength) {
+    lutCurves();
+    var a = Math.max(0, Math.min(100, strength)) / 100;
+    var T = lutOf(film), d = film.d, n1 = d - 1, sr = d * d * 3, sg = d * 3;
+    var M = TO_PRO, N = TO_SRGB, G = toGamma, F = fromGamma, S = toSrgb8, L = lin8;
+    var out = [0, 0, 0];
+    for (var p = 0, n = src.length; p < n; p += 4) {
+      var lr = L[src[p]], lg = L[src[p + 1]], lb = L[src[p + 2]];
+      var r = G[(clamp01(M[0] * lr + M[1] * lg + M[2] * lb) * LUT_N + 0.5) | 0];
+      var g = G[(clamp01(M[3] * lr + M[4] * lg + M[5] * lb) * LUT_N + 0.5) | 0];
+      var b = G[(clamp01(M[6] * lr + M[7] * lg + M[8] * lb) * LUT_N + 0.5) | 0];
+      // tetrahedral interpolation between the 8 grid points around (r, g, b)
+      var x = r * n1, y = g * n1, z = b * n1;
+      var i = x < n1 ? x | 0 : n1 - 1, j = y < n1 ? y | 0 : n1 - 1, k = z < n1 ? z | 0 : n1 - 1;
+      var fx = x - i, fy = y - j, fz = z - k;
+      var c0 = i * sr + j * sg + k * 3, c1, c2, w0, w1, w2;
+      // walk from the corner c0 to the far corner c0 + sr + sg + 3 along the axes in order of their fractions
+      if (fx >= fy) {
+        if (fy >= fz) { c1 = c0 + sr; c2 = c1 + sg; w0 = fx; w1 = fy; w2 = fz; }
+        else if (fx >= fz) { c1 = c0 + sr; c2 = c1 + 3; w0 = fx; w1 = fz; w2 = fy; }
+        else { c1 = c0 + 3; c2 = c1 + sr; w0 = fz; w1 = fx; w2 = fy; }
+      } else if (fz > fy) { c1 = c0 + 3; c2 = c1 + sg; w0 = fz; w1 = fy; w2 = fx; }
+      else if (fz > fx) { c1 = c0 + sg; c2 = c1 + 3; w0 = fy; w1 = fz; w2 = fx; }
+      else { c1 = c0 + sg; c2 = c1 + sr; w0 = fy; w1 = fx; w2 = fz; }
+      var c3 = c0 + sr + sg + 3;
+      for (var ch = 0; ch < 3; ch++) {
+        var v0 = T[c0 + ch], v1 = T[c1 + ch], v2 = T[c2 + ch];
+        out[ch] = v0 + w0 * (v1 - v0) + w1 * (v2 - v1) + w2 * (T[c3 + ch] - v2);
+      }
+      // strength blends in the table's space; the result is clipped to it, then decoded
+      r = F[(clamp01(r + a * (out[0] - r)) * LUT_N + 0.5) | 0];
+      g = F[(clamp01(g + a * (out[1] - g)) * LUT_N + 0.5) | 0];
+      b = F[(clamp01(b + a * (out[2] - b)) * LUT_N + 0.5) | 0];
+      dst[p] = S[(clamp01(N[0] * r + N[1] * g + N[2] * b) * LUT_N + 0.5) | 0];
+      dst[p + 1] = S[(clamp01(N[3] * r + N[4] * g + N[5] * b) * LUT_N + 0.5) | 0];
+      dst[p + 2] = S[(clamp01(N[6] * r + N[7] * g + N[8] * b) * LUT_N + 0.5) | 0];
+      dst[p + 3] = 255;
+    }
+  }
+
+  /** Applies any film: the FilmLook curve and matrix, or a Lightroom table. */
+  function paint(src, dst, film, strength) {
+    if (film.t) applyLut(src, dst, film, strength);
+    else apply(src, dst, tables(film, strength));
   }
 
   // ---------------------------------------------------------------- images
@@ -147,7 +273,7 @@
       if (state.comparing || !state.film) {
         vctx.putImageData(state.previewSrc, 0, 0);
       } else {
-        apply(state.previewSrc.data, state.previewOut.data, tables(state.film, state.strength));
+        paint(state.previewSrc.data, state.previewOut.data, state.film, state.strength);
         vctx.putImageData(state.previewOut, 0, 0);
       }
       caption();
@@ -172,7 +298,7 @@
   // ---------------------------------------------------------------- film list
 
   // Brands listed here come first, in this order; the rest keep their films.js order.
-  var BRAND_ORDER = ['Kodak', 'Fujifilm', 'Cine', 'Moods', 'Agfa', 'Polaroid', 'Rollei', 'More film', 'Ilford', 'Spektrafilm'];
+  var BRAND_ORDER = ['Lightroom', 'Kodak', 'Fujifilm', 'Cine', 'Moods', 'Agfa', 'Polaroid', 'Rollei', 'More film', 'Ilford', 'Spektrafilm'];
   var brands = [];
   FILMS.forEach(function (f) { if (brands.indexOf(f.b) < 0) brands.push(f.b); });
   brands = BRAND_ORDER.filter(function (b) { return brands.indexOf(b) >= 0; })
@@ -244,7 +370,7 @@
       for (; i < end; i++) {
         var c = canvases[i][0], f = canvases[i][1];
         if (f) {
-          apply(src.data, out.data, tables(f, 100));
+          paint(src.data, out.data, f, 100);
           c.getContext('2d').putImageData(out, 0, 0);
         } else {
           c.getContext('2d').putImageData(src, 0, 0);
@@ -329,14 +455,56 @@
 
   // ---------------------------------------------------------------- open / save
 
+  /** Develops a Sony ARW file (raw.js) into a full-size canvas. Falls back to the JPEG preview inside the file. */
+  async function openRaw(file) {
+    var busy = $('busy');
+    busy.textContent = 'RAW 여는 중…';
+    busy.hidden = false;
+    try {
+      await pause(30);   // let the overlay paint before the long decode
+      var info = window.SonyRaw.open(await file.arrayBuffer());
+      var prev = null;
+      if (info.preview) {
+        try { prev = await decode(new Blob([info.preview], { type: 'image/jpeg' })); } catch (e) { prev = null; }
+      }
+      if (info.supported) {
+        try {
+          // the camera's preview sets the tones (see raw.js)
+          var out = info.develop(prev ? pixels(prev, 1024) : null);
+          var c = canvas(out.width, out.height);
+          c.getContext('2d').putImageData(new ImageData(out.data, out.width, out.height), 0, 0);
+          if (prev) URL.revokeObjectURL(prev.src);
+          return c;
+        } catch (e) {
+          console.warn('raw develop failed', e);
+        }
+      }
+      if (prev) {
+        var s = sizeOf(prev);
+        alert('이 RAW 파일의 원본 데이터는 읽지 못해, 파일에 들어 있는 미리보기(' + s.w + '×' + s.h + ')로 엽니다.');
+        return prev;
+      }
+    } catch (e) {
+      console.warn('raw open failed', e);
+    } finally {
+      busy.hidden = true;
+    }
+    return null;
+  }
+
   async function open(file) {
     if (!file) return;
-    var img;
-    try {
-      img = await decode(file);
-    } catch (e) {
-      alert('이 사진을 열 수 없습니다.\n이 브라우저가 읽지 못하는 형식일 수 있습니다 (예: HEIC, RAW). JPG나 PNG로 바꿔서 열어 주세요.');
-      return;
+    var img = null;
+    if (window.SonyRaw && window.SonyRaw.isRaw(file.name)) {
+      img = await openRaw(file);
+      if (!img) { alert('이 RAW 파일을 열 수 없습니다.\nSony ARW 파일만 열 수 있습니다. 다른 RAW는 JPG로 바꿔서 열어 주세요.'); return; }
+    } else {
+      try {
+        img = await decode(file);
+      } catch (e) {
+        alert('이 사진을 열 수 없습니다.\n이 브라우저가 읽지 못하는 형식일 수 있습니다 (예: HEIC, Sony 외 RAW). JPG나 PNG로 바꿔서 열어 주세요.');
+        return;
+      }
     }
     if (state.image && state.image.src) URL.revokeObjectURL(state.image.src);
     state.image = img;
@@ -393,7 +561,7 @@
       var out = films.length > 1 ? x.createImageData(s.w, s.h) : src;
       for (var i = 0; i < films.length; i++) {
         if (films.length > 1) { busy.textContent = '저장하는 중… ' + (i + 1) + ' / ' + films.length; await pause(30); }
-        apply(src.data, out.data, tables(films[i], strength));
+        paint(src.data, out.data, films[i], strength);
         x.putImageData(out, 0, 0);
         var blob = await new Promise(function (r) { c.toBlob(r, 'image/jpeg', 0.92); });
         if (!blob) { alert('저장하지 못했습니다. 사진이 이 브라우저에서 다루기에 너무 클 수 있습니다.'); return; }

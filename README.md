@@ -1,6 +1,6 @@
 # FilmSim Web
 
-브라우저에서 사진에 FilmSim 카메라 앱의 필름 색감(238종)을 입혀 보는 페이지입니다.
+브라우저에서 사진에 FilmSim 카메라 앱의 필름 색감(238종)과 Lightroom 프로필 색감(23종)을 입혀 보는 페이지입니다.
 서버도, 설치도, 인터넷 연결도 필요 없습니다. 이 `WEB` 폴더를 통째로 다른 PC에 복사한 뒤
 `index.html`을 더블클릭하면 됩니다(Windows, Mac 모두). 사진은 컴퓨터 밖으로 나가지 않습니다.
 
@@ -8,8 +8,10 @@
 
 1. `index.html`을 Chrome, Edge, Firefox, Safari 중 하나로 엽니다.
 2. 사진을 창에 끌어다 놓거나, **사진 열기**를 누르거나, 복사한 이미지를 Ctrl+V로 붙여 넣습니다.
+   JPG, PNG 말고 Sony RAW(ARW)도 열 수 있습니다 (아래 "RAW(ARW) 열기").
 3. 오른쪽 목록에서 필름을 고릅니다. 위쪽 칩으로 브랜드를 거르고, 검색창으로 이름을 찾습니다.
-4. **강도**로 효과를 줄입니다. 카메라 앱의 Strength와 같은 방식입니다.
+   **Lightroom** 칩에는 `LR` 폴더의 Lightroom 프로필(Fujifilm, Kodak, Leica, Ricoh)이 모여 있습니다.
+4. **강도**로 효과를 줄입니다. 카메라 앱의 Strength, Lightroom 프로필의 양(Amount)과 같은 방식입니다.
 5. **원본 비교**를 누르고 있거나, 사진을 누르고 있거나, 스페이스바를 누르고 있으면 원본이 보입니다.
 6. **저장**을 누르면 원본 크기 JPEG(품질 92)가 `원본이름_브랜드 필름명.jpg`로 저장됩니다.
    강도가 100%보다 낮으면 이름 끝에 `60%`처럼 강도가 붙습니다.
@@ -29,14 +31,19 @@
 | `index.html` | 페이지 |
 | `style.css` | 화면 꾸밈 |
 | `app.js` | 사진 열기, 필름 적용, 저장 |
+| `raw.js` | Sony RAW(ARW) 현상 |
 | `films.js` | 필름 238종의 톤 커브와 색 행렬 (`sonyalpha-film/app/assets`에서 생성) |
+| `lr.js` | Lightroom 프로필 23종의 3D 색 표 (`LR` 폴더에서 생성) |
 | `SPEKTRAFILM_LICENSE.txt` | Spektrafilm 필름의 라이선스 (CC BY-SA 4.0) |
 | `assets/` | 앱의 필름 원본 데이터 (`sonyalpha-film/app/assets` 복사본: `films.txt`, `films/*.bin`). 변환 도구의 입력 |
 | `tools/make-films.html` | `assets`로 `films.js`를 만드는 변환 도구, 브라우저용 (Java 필요 없음) |
 | `tools/WebExport.java` | 같은 변환 도구의 Java 버전 (Java 11 이상) |
 | `tools/make-films.bat` | Java 버전을 더블클릭으로 실행 (Windows) |
+| `LR/` | Lightroom 프로필 원본 (`<브랜드>/*.xmp`, 목록은 `LR/README.md`). `lr.js` 변환 도구의 입력 |
+| `tools/make-lr.html` | `LR`로 `lr.js`를 만드는 변환 도구, 브라우저용 |
+| `tools/LrExport.java`, `tools/make-lr.bat` | 같은 변환 도구의 Java 버전과 더블클릭 실행 파일 |
 
-`assets/`와 `tools/`는 필름 목록을 바꿀 때만 씁니다. 사진에 색감을 입히는 데는 필요 없습니다.
+`assets/`, `LR/`, `tools/`는 필름 목록을 바꿀 때만 씁니다. 사진에 색감을 입히는 데는 필요 없습니다.
 
 ## 색 계산
 
@@ -46,9 +53,26 @@ Java 결과와 비트 단위로 같은 것을 확인했습니다.
 
 카메라 앱에 있는 그레인, 할레이션, 라이트 릭 같은 효과는 들어 있지 않습니다. 색감(커브와 행렬)만 적용합니다.
 
+Lightroom 프로필은 `.xmp`에 들어 있는 32×32×32 RGB 표(ProPhoto RGB, 감마 1.8)를 Camera Raw와 같은 방식으로 적용합니다.
+사진(sRGB)을 표의 색 공간으로 옮겨 사면체 보간으로 표를 찾고, 강도만큼 원래 색과 섞은 뒤 sRGB로 되돌립니다.
+이 프로필은 원래 Sony α7 IV RAW를 Adobe Standard로 현상한 뒤에 쓰도록 만든 것이라,
+이미 현상된 JPG에 입히면 Lightroom에서 RAW에 적용했을 때와 색이 조금 다를 수 있습니다.
+
+## RAW(ARW) 열기
+
+Sony 카메라의 `.arw` 파일을 넣으면 `raw.js`가 브라우저 안에서 직접 현상합니다(1~3초 걸림). 원본 크기로 저장됩니다.
+
+- 압축 방식: 손실 압축, 무손실 압축, 비압축 모두 읽습니다.
+- 화이트밸런스는 촬영할 때 카메라 값을 씁니다.
+- 밝기와 대비는 파일에 들어 있는 카메라 JPEG 미리보기에 맞춥니다. 그래서 카메라 JPEG와 비슷한 밝기로 나옵니다.
+- 색은 기종별 색 행렬(Adobe DNG Converter 값)로 바꿉니다. `raw.js`의 `CAMERAS` 목록에 없는 기종은 α7 IV 값을 쓰므로 색이 조금 다를 수 있습니다.
+- 렌즈 왜곡·주변부 보정, 노이즈 제거, 선명도 처리는 하지 않습니다. 카메라 JPEG보다 화각이 조금 넓게 보일 수 있습니다.
+- RAW 데이터를 읽지 못하면 파일에 들어 있는 미리보기 JPEG(보통 1616×1080)로 열고, 그렇다고 알려 줍니다.
+- 원본 크기 그대로 다루므로 메모리를 많이 씁니다(2,400만 화소에 약 300MB). 휴대폰에서는 실패할 수 있습니다.
+
 ## 참고
 
-- HEIC, RAW(ARW)는 대부분의 브라우저가 열지 못합니다. JPG나 PNG로 바꿔서 여세요.
+- HEIC와 Sony 외 RAW(CR3, NEF 등)는 열지 못합니다. JPG나 PNG로 바꿔서 여세요.
 - 저장한 JPEG에는 EXIF(촬영 날짜, 위치, 카메라 정보)가 들어가지 않습니다. 세로 사진의 방향은 맞게 저장됩니다.
 - 아주 큰 사진은 휴대폰 브라우저에서 저장에 실패할 수 있습니다. iPhone Safari는 약 1,670만 화소까지만 다룹니다.
 
@@ -72,9 +96,19 @@ Java 결과와 비트 단위로 같은 것을 확인했습니다.
 
 Java 8 이하에서는 동작하지 않습니다(`java -version`으로 확인). 그럴 때는 방법 1을 쓰세요.
 
+## Lightroom 프로필이 바뀌었을 때 lr.js 다시 만들기
+
+`LR/<브랜드>/*.xmp`를 모두 읽어 `lr.js` 하나로 묶습니다. 브랜드는 폴더 이름에서, 이름은 프로필 이름에서 가져옵니다.
+프로필을 더하려면 `.xmp`를 브랜드 폴더에 넣고 아래 중 하나를 실행합니다. 두 방법은 똑같은 `lr.js`를 만듭니다.
+RGB 표가 들어 있는 Look 프로필(ProPhoto RGB, 감마 1.8)만 읽을 수 있습니다.
+
+- 브라우저: `tools/make-lr.html`을 열고 `WEB/LR` 폴더를 고른 뒤 **lr.js 저장**을 누르고, 받은 파일로 `WEB/lr.js`를 바꿔 넣습니다.
+- Java 11 이상: Windows는 `tools/make-lr.bat` 더블클릭, 어느 OS든 `WEB` 폴더에서 `java tools/LrExport.java LR lr.js`
+
 ## 출처
 
 - 필름 색감과 계산 방식은 [sonyalpha-film](https://github.com/jegly/sonyalpha-film)(GPL-3.0)의 FilmSim 앱에서 가져왔습니다.
 - 필름 LUT는 [FilmCamera](https://github.com/jegly/FilmCamera)와 [Film-Luts](https://github.com/YahiaAngelo/Film-Luts) 모음에서 왔습니다.
 - Spektrafilm 필름은 Andrea Volpato의 [spektrafilm](https://github.com/andreavolpato/spektrafilm)에서 만들었고
   CC BY-SA 4.0을 따릅니다 (`SPEKTRAFILM_LICENSE.txt`).
+- Lightroom 프로필은 [sony-a7m4-custom-firmware](https://github.com/Erlla/sony-a7m4-custom-firmware)의 필터 라이브러리에서 왔습니다 (`LR/README.md`).
