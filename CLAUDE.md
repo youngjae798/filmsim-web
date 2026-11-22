@@ -56,7 +56,7 @@ FilmSim 카메라 앱의 필름 색감(238종)과 Lightroom 프로필(23종)을 
   - 새 제조사를 넣을 때도 같은 모양을 돌려주는 함수를 만들어 `develop()`에 넘깁니다. 확장자는 `isRaw()`에 더합니다.
 - `develop()`: Malvar-He-Cutler 디모자이크, 기종별 색 행렬(`CAMERAS`, 키는 EXIF 모델 이름), 카메라 미리보기 JPEG의
   밝기 분포에 맞춘 톤 커브. 미리보기가 없으면(Panasonic `.raw`) 톤 커브 없이 sRGB로만 바꿉니다.
-- 실제 파일로 확인한 것은 손실 압축 ILCE-7 파일과 Panasonic DMC-LX2 비압축 `.raw`(프로젝트 폴더의 `P1000001.RAW`, 커밋하지 않음)뿐입니다.
+- 실제 파일로 확인한 것은 손실 압축 ILCE-7 파일과 Panasonic DMC-LX2 비압축 `.raw`(`P1000001.RAW`, 저장소에는 없음) 하나씩뿐입니다.
   무손실 JPEG 해독은 직접 만든 인코더 출력으로만 확인했고, `CAMERAS`의 ILCE-7, DMC-LX2 외 행렬은 검증하지 않았습니다.
   다른 기종 파일이 생기면 카메라 미리보기와 색을 비교해 봅니다.
 - 현상 코드를 구조만 바꿨다면 `git show HEAD:raw.js`로 꺼낸 예전 파일과 새 파일을 node에서 같은 입력으로 돌려
