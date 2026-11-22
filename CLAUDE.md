@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-FilmSim 카메라 앱의 필름 색감(238종)과 Lightroom 프로필(23종)을 브라우저에서 사진(JPG, PNG, Sony ARW)에 입혀 보는 정적 웹 페이지입니다.
+FilmSim 카메라 앱의 필름 색감(238종)과 Lightroom 프로필(23종)을 브라우저에서 사진(JPG, PNG, Sony ARW, Panasonic RAW)에 입혀 보는 정적 웹 페이지입니다.
 사진 한 장을 미리보며 저장하거나, 폴더 안 사진 전체를 ZIP으로 받을 수 있습니다.
 사용법과 파일 설명은 `README.md`에 있습니다. 이 파일에는 코드를 고칠 때 지켜야 할 것만 적습니다.
 
@@ -16,9 +16,7 @@ FilmSim 카메라 앱의 필름 색감(238종)과 Lightroom 프로필(23종)을 
 
 - `app.js`: 화면 동작 전부(IIFE 하나). 구역은 `// ----` 주석으로 나뉩니다:
   look maths, Lightroom looks, images, preview, film list, open / save, folder to ZIP, wiring.
-- `raw.js`: Sony ARW 현상(IIFE 하나, `window.SonyRaw`). TIFF 구조, SR2 암호 블록(화이트밸런스, 블랙·화이트 레벨),
-  손실(ARW2)·무손실(무손실 JPEG 타일)·비압축 RAW, Malvar-He-Cutler 디모자이크, 기종별 색 행렬(`CAMERAS`),
-  카메라 미리보기 JPEG의 밝기 분포에 맞춘 톤 커브.
+- `raw.js`: RAW 현상(IIFE 하나, `window.CameraRaw`). Sony ARW와 Panasonic 비압축 `.raw`를 읽습니다. 아래 "RAW 현상" 참고.
 - `FilmSim_Web.html`, `style.css`: 페이지와 꾸밈.
 
 생성 파일(**손으로 고치지 않습니다**):
@@ -45,17 +43,33 @@ FilmSim 카메라 앱의 필름 색감(238종)과 Lightroom 프로필(23종)을 
 - `applyLut`은 비트 단위로 맞출 기준이 없습니다. 대신 `Math.pow`로 정확히 계산한 값과 최대 1단계 차이,
   강도 0%에서 모든 색이 원본 그대로가 되도록 맞춰 두었습니다. 1D 표(`lutCurves`)나 보간을 바꾸면 이 두 가지를 다시 확인합니다.
   흑백 프로필(ACROS)을 입히면 컬러 패치가 회색이 나와야 합니다(표 축 순서 확인용).
-- `raw.js`는 손실 압축 ILCE-7 파일 하나로만 실제 확인했습니다. 무손실 JPEG 해독은 직접 만든 인코더 출력으로만 확인했고,
-  `CAMERAS`의 ILCE-7 외 행렬은 실제 파일로 검증하지 않았습니다. 다른 기종 파일이 생기면 카메라 미리보기와 색을 비교해 봅니다.
+
+## RAW 현상 (`raw.js`)
+
+- 흐름: `open()`이 파일을 읽고, 제조사별 함수가 센서 데이터를 같은 모양
+  `{w, h, data, cfa, black, white, wb}`(레벨은 `data` 단위)로 만든 뒤, 공통 `develop()`이 현상합니다.
+  - Sony(TIFF 매직 42): `sensor()`. SR2 암호 블록(화이트밸런스, 블랙·화이트 레벨), 손실(ARW2)·무손실(무손실 JPEG 타일)·비압축.
+  - Panasonic(TIFF 매직 0x55): `panaLayout()`/`panaSensor()`. IFD0의 전용 태그를 씁니다. 센서 크기 0x02/0x03,
+    이미지 영역 0x04~0x07(위·왼쪽·아래·오른쪽), CFA 0x09(센서 전체 기준이라 잘라 낸 위치만큼 옮김),
+    화이트 0x0e, 블랙 0x1c~0x1e, 화이트밸런스 0x24~0x26. 값은 16비트 칸의 위쪽 12비트에 있어 `>> 4` 합니다.
+    비압축(픽셀당 2바이트)만 읽습니다. 압축 `.raw`(약 8/7바이트)와 `.rw2`는 `supported: false`가 됩니다.
+  - 새 제조사를 넣을 때도 같은 모양을 돌려주는 함수를 만들어 `develop()`에 넘깁니다. 확장자는 `isRaw()`에 더합니다.
+- `develop()`: Malvar-He-Cutler 디모자이크, 기종별 색 행렬(`CAMERAS`, 키는 EXIF 모델 이름), 카메라 미리보기 JPEG의
+  밝기 분포에 맞춘 톤 커브. 미리보기가 없으면(Panasonic `.raw`) 톤 커브 없이 sRGB로만 바꿉니다.
+- 실제 파일로 확인한 것은 손실 압축 ILCE-7 파일과 Panasonic DMC-LX2 비압축 `.raw`(프로젝트 폴더의 `P1000001.RAW`, 커밋하지 않음)뿐입니다.
+  무손실 JPEG 해독은 직접 만든 인코더 출력으로만 확인했고, `CAMERAS`의 ILCE-7, DMC-LX2 외 행렬은 검증하지 않았습니다.
+  다른 기종 파일이 생기면 카메라 미리보기와 색을 비교해 봅니다.
+- 현상 코드를 구조만 바꿨다면 `git show HEAD:raw.js`로 꺼낸 예전 파일과 새 파일을 node에서 같은 입력으로 돌려
+  RGBA가 바이트 단위로 같은지 봅니다(`window`를 빈 객체로 두고 `eval`. 실제 파일이 없으면 작은 비압축 TIFF를 직접 만듦).
 
 ## 화면 상태
 
 - 브랜드 순서는 `app.js`의 `BRAND_ORDER`에서 정합니다(지금은 Lightroom이 맨 앞). 목록에 없는 브랜드는 맨 뒤에 데이터 순서로 붙습니다.
 - 필름 선택은 `state.picked`(저장할 필름들, 고른 순서)와 `state.film`(미리보기에 보이는 필름)으로 나뉩니다.
   선택을 바꾼 뒤에는 `refresh()`로 썸네일 표시와 저장 버튼을 맞추고, 미리보기는 `show()`/`render()`로 갱신합니다.
-- `state.image`는 `<img>`(JPG, PNG) 또는 `<canvas>`(현상한 ARW)입니다. 둘 다 `drawImage`로 그리고, 크기는 `sizeOf()`로 읽습니다.
+- `state.image`는 `<img>`(JPG, PNG) 또는 `<canvas>`(현상한 RAW)입니다. 둘 다 `drawImage`로 그리고, 크기는 `sizeOf()`로 읽습니다.
   다 쓴 사진은 `release()`로 비웁니다(원본 크기 사진은 장당 수백 MB를 쓰므로 바로 비워야 합니다).
-- ARW는 `loadRaw()`가 엽니다(`open()`과 `batch()`가 같이 씀). 현상에 실패하면 파일 속 미리보기 JPEG를 돌려주고 `preview: true`로 알립니다.
+- RAW(ARW, Panasonic RAW)는 `loadRaw()`가 엽니다(`open()`과 `batch()`가 같이 씀). 현상에 실패하면 파일 속 미리보기 JPEG를 돌려주고 `preview: true`로 알립니다.
 
 ## 저장
 
@@ -84,9 +98,12 @@ FilmSim 카메라 앱의 필름 색감(238종)과 Lightroom 프로필(23종)을 
   ```
   - 사진 한 장은 `DataTransfer`로 만든 `drop` 이벤트로 넣습니다.
   - 폴더는 `webkitRelativePath`를 `Object.defineProperty`로 단 `File`들을 `#folder` 입력의 `files`에 넣고 `change`를 보냅니다.
-  - ARW 같은 바이너리는 `XMLHttpRequest`에 `overrideMimeType('text/plain; charset=x-user-defined')`로 읽어 `File`로 만듭니다.
+  - RAW 같은 바이너리는 `XMLHttpRequest`에 `overrideMimeType('text/plain; charset=x-user-defined')`로 읽어 `File`로 만듭니다.
   - 받은 ZIP은 blob 주소를 `fetch`해 항목, CRC, JPEG 시작·끝을 검사하고, base64로 꺼내 .NET `ZipFile`로도 풀어 봅니다.
     ZIP 나누기는 `ZIP_LIMIT`을 작게 바꾼 `app.js` 사본으로 확인합니다.
-  - 헤드리스에서는 `requestAnimationFrame`이 드물게 돌아 화면 갱신이 늦게 보일 수 있습니다. 결과는 고정 시간 대신 조건이 맞을 때까지 기다려서 읽습니다.
+  - 헤드리스에서는 `requestAnimationFrame`이 드물게 돌아 화면 갱신이 늦게 보일 수 있습니다. 결과는 고정 시간 대신 조건이 맞을 때까지 기다려서 읽습니다
+    (예: 사진 열기는 `#view`의 너비가 커질 때까지, 저장은 `#save`가 켜질 때까지). 썸네일 캔버스도 있으니 "아무 캔버스나 생김"으로 기다리지 않습니다.
+  - 저장하려면 먼저 필름을 골라야 합니다. `.film` 목록의 0번은 "원본"이라 1번 이후를 누릅니다.
+  - 원본 크기 RAW로 저장과 폴더 일괄 저장을 한 번에 돌리면 `--virtual-time-budget` 안에 끝나지 않아 결과가 잘립니다. 한 번에 하나씩 확인합니다.
   - 결과 그림은 `canvas.toDataURL()`을 `<pre>`에 적어 파일로 꺼내 눈으로 봅니다.
 - 변환 도구를 고쳤다면 Java판과 브라우저판 출력이 같은지 비교합니다(브라우저판은 `#dir` 입력의 `files`를 `Object.defineProperty`로 채우고 `change`를 보냄).

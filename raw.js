@@ -1,6 +1,6 @@
-// FilmSim Web: develops Sony ARW raw files in the browser, without libraries.
+// FilmSim Web: develops Sony ARW and Panasonic RAW files in the browser, without libraries.
 // Reads the TIFF structure, the encrypted SR2 block (white balance, black and white levels) and the raw data
-// (Sony lossy "ARW2", lossless JPEG tiles or uncompressed), then demosaics (Malvar-He-Cutler),
+// (Sony lossy "ARW2", lossless JPEG tiles or uncompressed; Panasonic uncompressed), then demosaics (Malvar-He-Cutler),
 // converts camera RGB to sRGB with the model's colour matrix and matches the tones of the camera's own JPEG preview.
 (function () {
   'use strict';
@@ -293,7 +293,16 @@
     'ILCE-6000': [5991, -1456, -455, -4764, 12135, 2980, -707, 1425, 6701],
     'ILCE-6400': [5991, -1456, -455, -4764, 12135, 2980, -707, 1425, 6701],
     'ILCE-6500': [5991, -1456, -455, -4764, 12135, 2980, -707, 1425, 6701],
-    'ILCE-1': [8161, -2947, -739, -4811, 12668, 2389, -437, 1229, 6524]
+    'ILCE-1': [8161, -2947, -739, -4811, 12668, 2389, -437, 1229, 6524],
+    // Panasonic cameras that wrote .RAW files (LibRaw colordata.cpp)
+    'DMC-LX1': [10704, -4187, -1230, -8314, 15952, 2501, -920, 945, 8927],
+    'DMC-LX2': [8048, -2810, -623, -6450, 13519, 3272, -1700, 2146, 7049],
+    'DMC-FZ30': [10976, -4029, -1141, -7918, 15491, 2600, -1670, 2071, 8246],
+    'DMC-FZ50': [7906, -2709, -594, -6231, 13351, 3220, -1922, 2631, 6537],
+    'DMC-FZ8': [8986, -2755, -802, -6341, 13575, 3077, -1476, 2144, 6379],
+    'DMC-FZ18': [9932, -3060, -935, -5809, 13331, 2753, -1267, 2155, 5575],
+    'DMC-L1': [8054, -1885, -1025, -8349, 16367, 2040, -2805, 3542, 7629],
+    'DMC-L10': [8025, -1942, -1050, -7920, 15904, 2100, -2456, 3005, 7039]
   };
   var FALLBACK_CAMERA = 'ILCE-7M4';
   var XYZ_SRGB = [0.412453, 0.357580, 0.180423, 0.212671, 0.715160, 0.072169, 0.019334, 0.119193, 0.950227];
@@ -380,13 +389,51 @@
 
   // ---------------------------------------------------------------- develop
 
-  /** Parses an ARW file. Returns its metadata, its JPEG preview (bytes) and develop(previewImageData). */
+  // ---------------------------------------------------------------- Panasonic
+
+  // Panasonic CFA tag (0x09): the colours of the top-left 2x2 of the whole sensor
+  var PANA_CFA = { 1: [0, 1, 1, 2], 2: [1, 0, 2, 1], 3: [1, 2, 0, 1], 4: [2, 1, 1, 0] };
+
+  /** Panasonic (and Leica-made-by-Panasonic) RAW: a TIFF with magic 0x55 whose IFD0 holds the sensor size (0x02, 0x03),
+   *  the image area inside it (0x04..0x07), the CFA (0x09), levels and white balance. Returns null unless the data
+   *  is uncompressed (12 bits at the top of 16-bit words, as dcraw's unpacked_load_raw with load_flags 4). */
+  function panaLayout(t, ifd0) {
+    if (!ifd0[2] || !ifd0[3] || !ifd0[273]) return null;
+    var fw = t.num(ifd0[2]), fh = t.num(ifd0[3]), off = t.num(ifd0[273]);
+    if (!fw || !fh || off + fw * fh * 2 > t.B.length) return null;   // compressed (about 8/7 bytes a pixel)
+    var top = ifd0[4] ? t.num(ifd0[4]) : 0, left = ifd0[5] ? t.num(ifd0[5]) : 0;
+    var bottom = ifd0[6] ? t.num(ifd0[6]) : fh, right = ifd0[7] ? t.num(ifd0[7]) : fw;
+    if (!(top < bottom && bottom <= fh && left < right && right <= fw)) { top = left = 0; bottom = fh; right = fw; }
+    return { fw: fw, fh: fh, off: off, top: top, left: left, w: right - left, h: bottom - top };
+  }
+
+  /** The image area of a Panasonic RAW, normalised to the shape sensor() returns. */
+  function panaSensor(t, ifd0, L) {
+    var w = L.w, h = L.h, data = new Uint16Array(w * h), B = t.B;
+    for (var y = 0; y < h; y++) {
+      var p = L.off + ((y + L.top) * L.fw + L.left) * 2, r = y * w;
+      for (var x = 0; x < w; x++, p += 2) data[r + x] = (B[p] | B[p + 1] << 8) >> 4;
+    }
+    var c0 = PANA_CFA[ifd0[9] ? t.num(ifd0[9]) : 0] || [0, 1, 1, 2], cfa = [];
+    for (var k = 0; k < 4; k++) cfa.push(c0[((k >> 1) + L.top & 1) * 2 + ((k & 1) + L.left & 1)]);
+    var black = 0, n = 0;
+    for (k = 0x1c; k <= 0x1e; k++) if (ifd0[k]) { black += t.num(ifd0[k]); n++; }
+    black = n ? black / n : 0;
+    var white = ifd0[0x0e] ? t.num(ifd0[0x0e]) : 4095;
+    var wb = null;
+    if (ifd0[0x24] && ifd0[0x25] && ifd0[0x26]) wb = [t.num(ifd0[0x24]), t.num(ifd0[0x25]), t.num(ifd0[0x26])];
+    else if (ifd0[0x11] && ifd0[0x12]) wb = [t.num(ifd0[0x11]), 256, t.num(ifd0[0x12])];   // red, blue x256 of green
+    if (wb && !(wb[0] > 0 && wb[1] > 0 && wb[2] > 0)) wb = null;
+    return { w: w, h: h, data: data, cfa: cfa, black: black, white: white, wb: wb };
+  }
+
+  /** Parses an ARW or Panasonic RAW file. Returns its metadata, its JPEG preview (bytes) and develop(previewImageData). */
   function open(buffer) {
     var B = new Uint8Array(buffer);
     var le = B[0] === 0x49 && B[1] === 0x49;
     if (!(le || B[0] === 0x4d && B[1] === 0x4d)) throw new Error('not a TIFF-based raw file');
-    var t = new Tiff(B, le);
-    if (t.u16(2) !== 42) throw new Error('not a TIFF-based raw file');
+    var t = new Tiff(B, le), magic = t.u16(2);
+    if (magic !== 42 && magic !== 0x55) throw new Error('not a TIFF-based raw file');
     // walk IFD0, its chain, SubIFDs and the EXIF IFD
     var ifds = [], seen = {};
     function walk(off) {
@@ -415,19 +462,23 @@
       }
     });
 
-    var raw = ifds.filter(function (d) { return d[262] && t.num(d[262]) === 32803 && d[256] && d[257]; })[0];   // CFA
+    var pana = magic === 0x55 ? panaLayout(t, ifd0) : null;
+    var raw = magic === 42 ? ifds.filter(function (d) { return d[262] && t.num(d[262]) === 32803 && d[256] && d[257]; })[0] : null;   // CFA
     return {
       make: make,
       model: model,
       orientation: orientation,
       preview: preview,
-      supported: !!raw,
-      develop: function (previewPixels) { return develop(t, ifd0, raw, model, orientation, previewPixels); }
+      supported: !!(raw || pana),
+      develop: function (previewPixels) {
+        if (!raw && !pana) throw new Error('no readable raw image in this file');
+        return develop(pana ? panaSensor(t, ifd0, pana) : sensor(t, ifd0, raw), model, orientation, previewPixels);
+      }
     };
   }
 
-  function develop(t, ifd0, raw, model, orientation, previewPixels) {
-    if (!raw) throw new Error('no raw image in this file');
+  /** The raw data of a Sony file as {w, h, data, cfa, black, white, wb}, levels in the units of data. */
+  function sensor(t, ifd0, raw) {
     var w = t.num(raw[256]), h = t.num(raw[257]), bps = raw[258] ? t.num(raw[258]) : 14;
     var comp = raw[259] ? t.num(raw[259]) : 1, data, bits = bps;
     if (comp === 7 && raw[324]) {
@@ -451,7 +502,14 @@
     var scale = bits < 14 ? range / 16384 : 1;
     var black = (meta.black || 512) * scale;
     var white = meta.white ? meta.white * scale : range - 1;
-    var wb = meta.wb || [2, 1, 1.5];
+    return { w: w, h: h, data: data, cfa: cfa, black: black, white: white, wb: meta.wb };
+  }
+
+  /** Develops sensor data (see sensor()) into RGBA pixels, turned by the EXIF orientation. */
+  function develop(s, model, orientation, previewPixels) {
+    var w = s.w, h = s.h, data = s.data, cfa = s.cfa, black = s.black, white = s.white;
+    var wb = s.wb || [2, 1, 1.5];
+    var y, x;
     var gmin = Math.min(wb[0], wb[1], wb[2]);
     wb = wb.map(function (v) { return v / gmin; });
 
@@ -461,9 +519,9 @@
       for (var v = 0; v < 0x10000; v++) m[v] = Math.round(Math.max(0, Math.min(1, (v - black) * s)) * 65535);
       return m;
     });
-    for (var y = 0; y < h; y++) {
+    for (y = 0; y < h; y++) {
       var m0 = maps[(y & 1) * 2], m1 = maps[(y & 1) * 2 + 1], r = y * w;
-      for (var x = 0; x < w; x += 2) { data[r + x] = m0[data[r + x]]; if (x + 1 < w) data[r + x + 1] = m1[data[r + x + 1]]; }
+      for (x = 0; x < w; x += 2) { data[r + x] = m0[data[r + x]]; if (x + 1 < w) data[r + x + 1] = m1[data[r + x + 1]]; }
     }
 
     var M = camToSrgb(model);
@@ -550,10 +608,10 @@
     return { width: ow, height: oh, data: rgba, known: !!CAMERAS[model] };
   }
 
-  /** True when the file name says this is a Sony raw file. */
+  /** True when the file name says this is a raw file raw.js may read (Sony, Panasonic). */
   function isRaw(name) {
-    return /\.(arw|srf|sr2)$/i.test(name || '');
+    return /\.(arw|srf|sr2|raw)$/i.test(name || '');
   }
 
-  window.SonyRaw = { open: open, isRaw: isRaw };
+  window.CameraRaw = { open: open, isRaw: isRaw };
 })();

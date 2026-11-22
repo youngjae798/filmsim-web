@@ -456,14 +456,14 @@
   // ---------------------------------------------------------------- open / save
 
   function isRaw(file) {
-    return !!(window.SonyRaw && window.SonyRaw.isRaw(file.name));
+    return !!(window.CameraRaw && window.CameraRaw.isRaw(file.name));
   }
 
-  /** Develops a Sony ARW file (raw.js) into a full-size canvas: {img, preview}. preview is true when only
+  /** Develops a Sony ARW or Panasonic RAW file (raw.js) into a full-size canvas: {img, preview}. preview is true when only
    *  the JPEG preview inside the file could be read. img is null when nothing could be read. */
   async function loadRaw(file) {
     try {
-      var info = window.SonyRaw.open(await file.arrayBuffer());
+      var info = window.CameraRaw.open(await file.arrayBuffer());
       var prev = null;
       if (info.preview) {
         try { prev = await decode(new Blob([info.preview], { type: 'image/jpeg' })); } catch (e) { prev = null; }
@@ -503,7 +503,7 @@
       var r = await loadRaw(file);
       busyOff();
       img = r.img;
-      if (!img) { alert('이 RAW 파일을 열 수 없습니다.\nSony ARW 파일만 열 수 있습니다. 다른 RAW는 JPG로 바꿔서 열어 주세요.'); return; }
+      if (!img) { alert('이 RAW 파일을 열 수 없습니다.\nSony ARW와 Panasonic RAW(비압축) 파일만 열 수 있습니다. 다른 RAW는 JPG로 바꿔서 열어 주세요.'); return; }
       if (r.preview) {
         var ps = sizeOf(img);
         alert('이 RAW 파일의 원본 데이터는 읽지 못해, 파일에 들어 있는 미리보기(' + ps.w + '×' + ps.h + ')로 엽니다.');
@@ -512,7 +512,7 @@
       try {
         img = await decode(file);
       } catch (e) {
-        alert('이 사진을 열 수 없습니다.\n이 브라우저가 읽지 못하는 형식일 수 있습니다 (예: HEIC, Sony 외 RAW). JPG나 PNG로 바꿔서 열어 주세요.');
+        alert('이 사진을 열 수 없습니다.\n이 브라우저가 읽지 못하는 형식일 수 있습니다 (예: HEIC, CR3·NEF 같은 RAW). JPG나 PNG로 바꿔서 열어 주세요.');
         return;
       }
     }
@@ -708,7 +708,7 @@
       var parts = (f.webkitRelativePath || f.name).replace(/\\/g, '/').split('/');
       return { file: f, top: parts.length > 1 ? parts[0] : '', path: parts.slice(parts.length > 1 ? 1 : 0).join('/') };
     }).sort(function (a, b) { return a.path < b.path ? -1 : a.path > b.path ? 1 : 0; });
-    if (!files.length) { alert('고른 폴더에 열 수 있는 사진(JPG, PNG, ARW 등)이 없습니다.'); return; }
+    if (!files.length) { alert('고른 폴더에 열 수 있는 사진(JPG, PNG, ARW, RAW 등)이 없습니다.'); return; }
 
     saving = true;
     cancelled = false;
