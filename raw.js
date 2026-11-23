@@ -1,7 +1,8 @@
 // FilmSim Web: develops Sony ARW and Panasonic RAW files in the browser, without libraries.
 // Reads the TIFF structure, the encrypted SR2 block (white balance, black and white levels) and the raw data
 // (Sony lossy "ARW2", lossless JPEG tiles or uncompressed; Panasonic uncompressed), then demosaics (Malvar-He-Cutler),
-// converts camera RGB to sRGB with the model's colour matrix and matches the tones of the camera's own JPEG preview.
+// converts camera RGB to sRGB with the model's colour matrix and matches the tones of the camera's own JPEG preview
+// (Sony files shot with a Creative Style other than Standard get a measured Standard curve instead).
 (function () {
   'use strict';
 
@@ -95,6 +96,22 @@
     if (s[0x7310]) res.black = dec.nums(s[0x7310]).reduce(function (a, v) { return a + v / 4; }, 0);   // 14-bit units
     if (s[0x787f]) res.white = dec.num(s[0x787f]);
     return res;
+  }
+
+  /** The Creative Style the picture was shot with, from the Sony MakerNote: {name, contrast}, or null.
+   *  name is e.g. "Standard", "Vivid", "BW" ("ST", "VV".. on Creative Look cameras); contrast is -3..+3. */
+  function creativeStyle(t, ifds) {
+    try {
+      var exif = ifds.filter(function (d) { return d[37500]; })[0];
+      if (!exif) return null;
+      var p = exif[37500].at;   // "SONY DSC \0\0\0" (or another 12-byte "SONY" header), then an IFD
+      if (t.B[p] === 0x53 && t.B[p + 1] === 0x4f && t.B[p + 2] === 0x4e && t.B[p + 3] === 0x59) p += 12;
+      var m = t.ifd(p);
+      if (!m[0xb020]) return null;
+      return { name: t.str(m[0xb020]), contrast: m[0x2004] ? t.num(m[0x2004]) : 0 };
+    } catch (e) {
+      return null;
+    }
   }
 
   // ---------------------------------------------------------------- raw data
@@ -341,6 +358,22 @@
 
   var LUT_N = 65536;   // linear sRGB 0..1 in 65536 steps
 
+  /** Sony's Creative Style "Standard" (contrast 0, DRO Auto) as output level 0..255 at encoded sRGB 0, 1/32, .., 1.
+   *  Measured on an ILCE-7 (a7) file: the linear development against the camera's own JPEG, pixel by pixel in the
+   *  middle of the frame (the JPEG is lens-corrected), medians smoothed and kept rising. */
+  var STANDARD_TONE = [0, 6, 11, 17, 26, 45, 67, 86, 103, 119, 134, 149, 162, 175, 187, 202, 211,
+    216, 219, 223, 226, 228, 231, 233, 235, 238, 240, 243, 245, 247, 249, 252, 255];
+
+  /** Output tones from a fixed curve such as STANDARD_TONE (knots evenly spaced in encoded sRGB). */
+  function curveTable(curve) {
+    var out = new Uint8Array(LUT_N + 1), n = curve.length - 1;
+    for (var i = 0; i <= LUT_N; i++) {
+      var x = srgbEncode(i / LUT_N) * n, k = Math.min(n - 1, Math.floor(x));
+      out[i] = Math.round(curve[k] + (curve[k + 1] - curve[k]) * (x - k));
+    }
+    return out;
+  }
+
   /** Output tones: each channel goes through the curve that gives the developed picture the brightness
    *  distribution (histogram of luma) of the camera's JPEG preview. Without a preview, plain sRGB. */
   function toneTable(sample, preview) {
@@ -464,15 +497,20 @@
 
     var pana = magic === 0x55 ? panaLayout(t, ifd0) : null;
     var raw = magic === 42 ? ifds.filter(function (d) { return d[262] && t.num(d[262]) === 32803 && d[256] && d[257]; })[0] : null;   // CFA
+    // a Sony file shot with another Creative Style has a preview in that style: develop as Standard instead
+    var style = magic === 42 ? creativeStyle(t, ifds) : null;
+    var standard = !style || (style.name === 'Standard' || style.name === 'ST') && !style.contrast;
     return {
       make: make,
       model: model,
       orientation: orientation,
       preview: preview,
+      style: style,
       supported: !!(raw || pana),
       develop: function (previewPixels) {
         if (!raw && !pana) throw new Error('no readable raw image in this file');
-        return develop(pana ? panaSensor(t, ifd0, pana) : sensor(t, ifd0, raw), model, orientation, previewPixels);
+        return develop(pana ? panaSensor(t, ifd0, pana) : sensor(t, ifd0, raw), model, orientation,
+          standard ? previewPixels : null, standard ? null : STANDARD_TONE);
       }
     };
   }
@@ -531,8 +569,9 @@
     return { w: w, h: h, data: data, cfa: cfa, black: black, white: white, wb: meta.wb };
   }
 
-  /** Develops sensor data (see sensor()) into RGBA pixels, turned by the EXIF orientation. */
-  function develop(s, model, orientation, previewPixels) {
+  /** Develops sensor data (see sensor()) into RGBA pixels, turned by the EXIF orientation. The tones follow
+   *  toneCurve when given (see curveTable), else the preview's (see toneTable). */
+  function develop(s, model, orientation, previewPixels, toneCurve) {
     var w = s.w, h = s.h, data = s.data, cfa = s.cfa, black = s.black, white = s.white;
     var wb = s.wb || [2, 1, 1.5];
     var y, x;
@@ -567,7 +606,7 @@
         }
       }
     }
-    var tone = toneTable(sample, previewPixels);
+    var tone = toneCurve ? curveTable(toneCurve) : toneTable(sample, previewPixels);
 
     // output size and where each pixel goes for the EXIF orientation
     var turn = orientation >= 5 && orientation <= 8;

@@ -57,13 +57,21 @@ FilmSim 카메라 앱의 필름 색감(238종)과 Lightroom 프로필(23종)을 
     화이트 0x0e, 블랙 0x1c~0x1e, 화이트밸런스 0x24~0x26. 값은 16비트 칸의 위쪽 12비트에 있어 `>> 4` 합니다.
     비압축(픽셀당 2바이트)만 읽습니다. 압축 `.raw`(약 8/7바이트)와 `.rw2`는 `supported: false`가 됩니다.
   - 새 제조사를 넣을 때도 같은 모양을 돌려주는 함수를 만들어 `develop()`에 넘깁니다. 확장자는 `isRaw()`에 더합니다.
-- `develop()`: Malvar-He-Cutler 디모자이크, 기종별 색 행렬(`CAMERAS`, 키는 EXIF 모델 이름), 카메라 미리보기 JPEG의
-  밝기 분포에 맞춘 톤 커브. 미리보기가 없으면(Panasonic `.raw`) 톤 커브 없이 sRGB로만 바꿉니다.
+- `develop()`: Malvar-He-Cutler 디모자이크, 기종별 색 행렬(`CAMERAS`, 키는 EXIF 모델 이름), 톤 커브. 톤 커브는 둘 중 하나입니다.
+  - 보통은 카메라 미리보기 JPEG의 밝기 분포에 맞춥니다(`toneTable()`). 미리보기가 없으면(Panasonic `.raw`) sRGB로만 바꿉니다.
+  - Sony 파일의 크리에이티브 스타일이 Standard(Creative Look 기종은 `ST`)가 아니거나 대비가 0이 아니면 고정 커브
+    `STANDARD_TONE`을 씁니다(`curveTable()`). 미리보기가 그 스타일(예: 흑백, 대비 +2)로 되어 있어 맞추면 안 되기 때문입니다.
+    **사용자 요청: 카메라 설정과 상관없이 언제나 표준 스타일로 현상합니다.**
+    스타일은 `creativeStyle()`이 MakerNote 0xb020(이름)과 0x2004(대비)에서 읽고, 태그가 없으면 미리보기에 맞춥니다.
 - 실제 파일로 확인한 범위(시험 파일은 저장소에 넣지 않습니다):
   - ILCE-7M4(α7 IV): 비압축, 무손실 L, 손실 압축. 카메라 미리보기와 채널 평균 0.4 이내, 픽셀 평균 차이 약 4/255.
     표본은 https://dl.photoprism.app/samples/Brands/Sony/Sony%20a7IV/ (CC BY-NC-SA, 같은 장면을 압축 방식별로 찍은 파일).
-  - ILCE-7: 손실 압축 파일 하나.
-  - Panasonic DMC-LX2: 비압축 `.raw` 하나(`P1000001.RAW`).
+  - ILCE-7(α7): 손실 압축. DefaultCrop 태그가 없어 6048×4024로 나옵니다(카메라 JPEG는 6000×4000이고 렌즈 왜곡이 보정됨).
+    `STANDARD_TONE`은 이 기종의 Standard(대비 0, DRO Auto) 파일 한 장과 그 카메라 JPEG에서 쟀습니다. 화면 가운데에서
+    블록마다 위치를 맞춘 픽셀 쌍(선형 sRGB 인코딩 값 → JPEG 값)의 중앙값을 단조 증가로 다듬은 것입니다.
+    같은 파일에 쓰면 카메라 JPEG와 채널 평균 3 이내이고, BW·대비 +2로 찍은 파일이 표준 톤으로 나오는 것을 눈으로 확인했습니다.
+    Standard로 찍은 다른 장면의 ARW·JPEG 쌍이 생기면 커브를 다시 재 봅니다.
+  - Panasonic DMC-LX2: 비압축 `.raw` 하나.
   - `CAMERAS`의 나머지 행렬은 검증하지 않았습니다. 다른 기종 파일이 생기면 카메라 미리보기와 색을 비교합니다.
 
 ## 화면 상태
@@ -116,4 +124,6 @@ FilmSim 카메라 앱의 필름 색감(238종)과 Lightroom 프로필(23종)을 
   - 현상 결과는 카메라 미리보기와 비교합니다. 헤드리스 Chrome은 수십 MB짜리 RAW를 다 읽기 전에 `--dump-dom` 결과를 내보내 버리므로,
     Chrome에서는 꺼낸 미리보기 JPEG만 1024px 픽셀로 풀고(base64로 `<pre>`에 적음) `develop(미리보기 픽셀)`과 비교는 node에서 합니다.
     원본 크기 RAW 현상에는 `node --max-old-space-size=4096`이 필요합니다.
+  - 카메라 JPEG(원본 크기)를 node에서 픽셀로 쓰려면 PowerShell `System.Drawing.Bitmap`의 `LockBits`(24bpp, BGR 순서)로 풀어 파일로 씁니다.
+  - 내부 함수가 필요하면 `eval` 전에 소스 문자열을 바꿔 꺼냅니다(예: `develop()` 첫 줄에서 센서 데이터를 그대로 돌려주게 함).
 - 변환 도구를 고쳤다면 Java판과 브라우저판 출력이 같은지 비교합니다(브라우저판은 `#dir` 입력의 `files`를 `Object.defineProperty`로 채우고 `change`를 보냄).
