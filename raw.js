@@ -42,6 +42,7 @@
       case 3: return this.u16(p);
       case 8: return this.u16(p) << 16 >> 16;
       case 4: case 13: return this.u32(p);
+      case 5: return this.u32(p) / (this.u32(p + 4) || 1);
       case 9: return this.u32(p) | 0;
       default: return this.B[p];
     }
@@ -414,8 +415,7 @@
       var p = L.off + ((y + L.top) * L.fw + L.left) * 2, r = y * w;
       for (var x = 0; x < w; x++, p += 2) data[r + x] = (B[p] | B[p + 1] << 8) >> 4;
     }
-    var c0 = PANA_CFA[ifd0[9] ? t.num(ifd0[9]) : 0] || [0, 1, 1, 2], cfa = [];
-    for (var k = 0; k < 4; k++) cfa.push(c0[((k >> 1) + L.top & 1) * 2 + ((k & 1) + L.left & 1)]);
+    var cfa = shiftCfa(PANA_CFA[ifd0[9] ? t.num(ifd0[9]) : 0] || [0, 1, 1, 2], L.top, L.left), k;
     var black = 0, n = 0;
     for (k = 0x1c; k <= 0x1e; k++) if (ifd0[k]) { black += t.num(ifd0[k]); n++; }
     black = n ? black / n : 0;
@@ -477,6 +477,23 @@
     };
   }
 
+  /** The CFA of a picture cut from another one at (top, left). */
+  function shiftCfa(cfa, top, left) {
+    var out = [];
+    for (var k = 0; k < 4; k++) out.push(cfa[((k >> 1) + top & 1) * 2 + ((k & 1) + left & 1)]);
+    return out;
+  }
+
+  /** The area the camera's own JPEG shows, from the DNG DefaultCrop tags of the raw IFD, or null.
+   *  Lossless files are padded out to whole 512-pixel tiles, so this also drops the padding. */
+  function defaultCrop(t, raw, w, h) {
+    if (!raw[50719] || !raw[50720] || raw[50719].count < 2 || raw[50720].count < 2) return null;
+    var x = Math.round(t.num(raw[50719], 0)), y = Math.round(t.num(raw[50719], 1));
+    var cw = Math.round(t.num(raw[50720], 0)), ch = Math.round(t.num(raw[50720], 1));
+    if (!(x >= 0 && y >= 0 && cw > 16 && ch > 16 && x + cw <= w && y + ch <= h) || (cw === w && ch === h)) return null;
+    return { x: x, y: y, w: cw, h: ch };
+  }
+
   /** The raw data of a Sony file as {w, h, data, cfa, black, white, wb}, levels in the units of data. */
   function sensor(t, ifd0, raw) {
     var w = t.num(raw[256]), h = t.num(raw[257]), bps = raw[258] ? t.num(raw[258]) : 14;
@@ -502,6 +519,15 @@
     var scale = bits < 14 ? range / 16384 : 1;
     var black = (meta.black || 512) * scale;
     var white = meta.white ? meta.white * scale : range - 1;
+    var crop = defaultCrop(t, raw, w, h);
+    if (crop) {
+      var cut = new Uint16Array(crop.w * crop.h);
+      for (var y = 0; y < crop.h; y++) cut.set(data.subarray((y + crop.y) * w + crop.x, (y + crop.y) * w + crop.x + crop.w), y * crop.w);
+      data = cut;
+      cfa = shiftCfa(cfa, crop.y, crop.x);
+      w = crop.w;
+      h = crop.h;
+    }
     return { w: w, h: h, data: data, cfa: cfa, black: black, white: white, wb: meta.wb };
   }
 

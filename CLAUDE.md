@@ -49,6 +49,9 @@ FilmSim 카메라 앱의 필름 색감(238종)과 Lightroom 프로필(23종)을 
 - 흐름: `open()`이 파일을 읽고, 제조사별 함수가 센서 데이터를 같은 모양
   `{w, h, data, cfa, black, white, wb}`(레벨은 `data` 단위)로 만든 뒤, 공통 `develop()`이 현상합니다.
   - Sony(TIFF 매직 42): `sensor()`. SR2 암호 블록(화이트밸런스, 블랙·화이트 레벨), 손실(ARW2)·무손실(무손실 JPEG 타일)·비압축.
+    끝에 raw IFD의 DNG `DefaultCropOrigin`/`DefaultCropSize`(50719/50720)로 카메라 JPEG와 같은 영역만 남깁니다(`defaultCrop()`).
+    무손실 파일은 512px 타일 단위로 덧붙인 빈 영역이 있어서 이 자르기가 꼭 필요합니다.
+    무손실 압축 M·S 크기(사진 해석 6 = YCbCr 4:2:0, 15비트)는 읽지 않습니다. `supported: false`가 되어 미리보기 JPEG로 열립니다.
   - Panasonic(TIFF 매직 0x55): `panaLayout()`/`panaSensor()`. IFD0의 전용 태그를 씁니다. 센서 크기 0x02/0x03,
     이미지 영역 0x04~0x07(위·왼쪽·아래·오른쪽), CFA 0x09(센서 전체 기준이라 잘라 낸 위치만큼 옮김),
     화이트 0x0e, 블랙 0x1c~0x1e, 화이트밸런스 0x24~0x26. 값은 16비트 칸의 위쪽 12비트에 있어 `>> 4` 합니다.
@@ -56,11 +59,12 @@ FilmSim 카메라 앱의 필름 색감(238종)과 Lightroom 프로필(23종)을 
   - 새 제조사를 넣을 때도 같은 모양을 돌려주는 함수를 만들어 `develop()`에 넘깁니다. 확장자는 `isRaw()`에 더합니다.
 - `develop()`: Malvar-He-Cutler 디모자이크, 기종별 색 행렬(`CAMERAS`, 키는 EXIF 모델 이름), 카메라 미리보기 JPEG의
   밝기 분포에 맞춘 톤 커브. 미리보기가 없으면(Panasonic `.raw`) 톤 커브 없이 sRGB로만 바꿉니다.
-- 실제 파일로 확인한 것은 손실 압축 ILCE-7 파일과 Panasonic DMC-LX2 비압축 `.raw`(`P1000001.RAW`, 저장소에는 없음) 하나씩뿐입니다.
-  무손실 JPEG 해독은 직접 만든 인코더 출력으로만 확인했고, `CAMERAS`의 ILCE-7, DMC-LX2 외 행렬은 검증하지 않았습니다.
-  다른 기종 파일이 생기면 카메라 미리보기와 색을 비교해 봅니다.
-- 현상 코드를 구조만 바꿨다면 `git show HEAD:raw.js`로 꺼낸 예전 파일과 새 파일을 node에서 같은 입력으로 돌려
-  RGBA가 바이트 단위로 같은지 봅니다(`window`를 빈 객체로 두고 `eval`. 실제 파일이 없으면 작은 비압축 TIFF를 직접 만듦).
+- 실제 파일로 확인한 범위(시험 파일은 저장소에 넣지 않습니다):
+  - ILCE-7M4(α7 IV): 비압축, 무손실 L, 손실 압축. 카메라 미리보기와 채널 평균 0.4 이내, 픽셀 평균 차이 약 4/255.
+    표본은 https://dl.photoprism.app/samples/Brands/Sony/Sony%20a7IV/ (CC BY-NC-SA, 같은 장면을 압축 방식별로 찍은 파일).
+  - ILCE-7: 손실 압축 파일 하나.
+  - Panasonic DMC-LX2: 비압축 `.raw` 하나(`P1000001.RAW`).
+  - `CAMERAS`의 나머지 행렬은 검증하지 않았습니다. 다른 기종 파일이 생기면 카메라 미리보기와 색을 비교합니다.
 
 ## 화면 상태
 
@@ -106,4 +110,10 @@ FilmSim 카메라 앱의 필름 색감(238종)과 Lightroom 프로필(23종)을 
   - 저장하려면 먼저 필름을 골라야 합니다. `.film` 목록의 0번은 "원본"이라 1번 이후를 누릅니다.
   - 원본 크기 RAW로 저장과 폴더 일괄 저장을 한 번에 돌리면 `--virtual-time-budget` 안에 끝나지 않아 결과가 잘립니다. 한 번에 하나씩 확인합니다.
   - 결과 그림은 `canvas.toDataURL()`을 `<pre>`에 적어 파일로 꺼내 눈으로 봅니다.
+- `raw.js`를 고쳤다면:
+  - 구조만 바꿨을 때는 `git show HEAD:raw.js`로 꺼낸 예전 파일과 새 파일을 node에서 같은 입력으로 돌려
+    RGBA가 바이트 단위로 같은지 봅니다(`window`를 빈 객체로 두고 `eval`. 실제 파일이 없으면 작은 비압축 TIFF나 Panasonic 파일을 직접 만듦).
+  - 현상 결과는 카메라 미리보기와 비교합니다. 헤드리스 Chrome은 수십 MB짜리 RAW를 다 읽기 전에 `--dump-dom` 결과를 내보내 버리므로,
+    Chrome에서는 꺼낸 미리보기 JPEG만 1024px 픽셀로 풀고(base64로 `<pre>`에 적음) `develop(미리보기 픽셀)`과 비교는 node에서 합니다.
+    원본 크기 RAW 현상에는 `node --max-old-space-size=4096`이 필요합니다.
 - 변환 도구를 고쳤다면 Java판과 브라우저판 출력이 같은지 비교합니다(브라우저판은 `#dir` 입력의 `files`를 `Object.defineProperty`로 채우고 `change`를 보냄).
