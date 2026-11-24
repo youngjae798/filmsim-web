@@ -1,6 +1,6 @@
 # Lightroom 프로필 (Sony α7 IV / ILCE-7M4)
 
-출처: [sony-a7m4-custom-firmware](https://github.com/Erlla/sony-a7m4-custom-firmware) `gh-pages` 브랜치 `filters/*/*.xmp` (커밋 `457950c`, 필터 라이브러리: https://erlla.github.io/sony-a7m4-custom-firmware/)
+출처: [sony-a7m4-custom-firmware](https://github.com/Erlla/sony-a7m4-custom-firmware) `gh-pages` 브랜치 `filters/*/*.xmp` (커밋 `9338266`, 필터 라이브러리: https://erlla.github.io/sony-a7m4-custom-firmware/)
 
 - 형식: Camera Raw **Look 프로필** (`crs:PresetType="Look"`, RGBTable 내장)
 - Lightroom 프로필 브라우저 그룹: **M4 Custom Looks** (Ricoh 프로필 이름은 원본 중국어 → 영어로 변경)
@@ -34,14 +34,21 @@
 | Fujifilm/eterna-bleach-bypass.xmp | ETERNA BLEACH BYPASS | 1.58 | 3.48 | 2026-11-19 |
 | Fujifilm/acros.xmp | ACROS | 1.18 | 3.18 | 2026-11-19 |
 
-### Ricoh (2)
+### Ricoh (9)
 
 | 파일 | 프로필 이름 | 평균 ΔE00 | P95 | 업데이트 |
 |---|---|---|---|---|
 | Ricoh/ricoh-positive.xmp | Ricoh Positive Film | 1.30 | 2.89 | 2026-11-19 |
 | Ricoh/ricoh-negative.xmp | Ricoh Negative Film | 1.30 | 2.65 | 2026-11-19 |
+| Ricoh/ricoh-bleach-bypass-cold.xmp | Ricoh Bleach Bypass Cold | 1.40 | 2.93 | 2026-11-20 |
+| Ricoh/ricoh-bleach-bypass.xmp | Ricoh Bleach Bypass | 1.17 | 2.39 | 2026-11-20 |
+| Ricoh/ricoh-bleach-bypass-warm.xmp | Ricoh Bleach Bypass Warm | 1.43 | 3.19 | 2026-11-20 |
+| Ricoh/ricoh-cinema-green.xmp | Ricoh Cinema Green | 1.23 | 2.72 | 2026-11-21 |
+| Ricoh/ricoh-cinema-yellow.xmp | Ricoh Cinema Yellow | 1.17 | 2.66 | 2026-11-21 |
+| Ricoh/ricoh-hard-monotone.xmp | Ricoh Hard Monotone | 1.20 | 4.12 | 2026-11-21 |
+| Ricoh/ricoh-vivid.xmp | Ricoh Vivid | 1.47 | 3.17 | 2026-11-21 |
 
-### Kodak (6)
+### Kodak (8)
 
 B = Balanced(그레이 중립 보정), NB = Non-Balanced(필름·스캔 고유 색캐스트 유지)
 
@@ -53,6 +60,8 @@ B = Balanced(그레이 중립 보정), NB = Non-Balanced(필름·스캔 고유 �
 | Kodak/gold-200-nb.xmp | Gold 200 NB | 1.83 | 4.00 | 2026-11-20 |
 | Kodak/portra-160-b.xmp | Portra 160 B | 1.48 | 3.17 | 2026-11-20 |
 | Kodak/portra-160-nb.xmp | Portra 160 NB | 1.68 | 3.50 | 2026-11-20 |
+| Kodak/portra-800-b.xmp | Portra 800 B | 1.53 | 3.49 | 2026-11-20 |
+| Kodak/portra-800-nb.xmp | Portra 800 NB | 1.65 | 3.88 | 2026-11-20 |
 
 ### Leica (3)
 

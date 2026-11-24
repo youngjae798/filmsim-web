@@ -91,7 +91,8 @@
     if (!tab) throw new Error('crs:Table_' + id[1] + '이 없습니다');
     var nm = /<crs:Name>[\s\S]*?<rdf:li[^>]*>([\s\S]*?)<\/rdf:li>/.exec(xmp);
     var name = nm ? unescape(nm[1]).trim() : '';
-    if (name.toLowerCase().indexOf(brand.toLowerCase() + ' ') !== 0) name = brand + ' ' + name;
+    // the brand goes in b ("LR_<brand>"), so drop it from the front of the name
+    if (name.toLowerCase().indexOf(brand.toLowerCase() + ' ') === 0) name = name.slice(brand.length + 1).trim();
 
     // Adobe's base-85 text, then a little-endian u32 size and zlib data
     var packed = base85(unescape(tab[1]).replace(/\s/g, ''));
@@ -122,19 +123,42 @@
         }
       }
     }
-    return ' {n:' + str(name) + ',b:"Lightroom",k:"",d:' + d + ',t:"' + btoa(t) + '"},\n';
+    return ' {n:' + str(name) + ',b:' + str('LR_' + brand) + ',k:"",d:' + d + ',t:"' + btoa(t) + '"},\n';
+  }
+
+  // brands in this order first, any other brand after them by name.
+  // Within a brand, files in FILE_ORDER first (in that order), the rest by name.
+  // tools/LrExport.java has the same lists.
+  var BRAND_ORDER = ['Leica', 'Ricoh', 'Fujifilm', 'Kodak'];
+  var FILE_ORDER = ['Ricoh/ricoh-negative.xmp', 'Ricoh/ricoh-positive.xmp', 'Ricoh/ricoh-vivid.xmp',
+    'Fujifilm/provia.xmp', 'Fujifilm/velvia.xmp', 'Fujifilm/reala-ace.xmp'];
+
+  function rank(brand) {
+    var i = BRAND_ORDER.indexOf(brand);
+    return i < 0 ? BRAND_ORDER.length : i;
+  }
+
+  function fileRank(key) {
+    var i = FILE_ORDER.indexOf(key);
+    return i < 0 ? FILE_ORDER.length : i;
   }
 
   async function build(fileList) {
     var items = [];
     Array.prototype.forEach.call(fileList, function (f) {
       var parts = (f.webkitRelativePath || f.name).replace(/\\/g, '/').split('/');
-      // only LR/<brand>/<file>.xmp, like LrExport; sorted by "<brand>/<file>.xmp"
+      // only LR/<brand>/<file>.xmp, like LrExport; sorted by brand rank, file rank, then "<brand>/<file>.xmp"
       if (!/\.xmp$/i.test(f.name) || parts.length !== 3) return;
       items.push({ key: parts[1] + '/' + parts[2], brand: parts[1], file: f });
     });
     if (!items.length) throw new Error('.xmp 파일을 찾지 못했습니다. LR 폴더를 골랐는지 확인하세요.');
-    items.sort(function (a, b) { return a.key < b.key ? -1 : a.key > b.key ? 1 : 0; });
+    items.sort(function (a, b) {
+      var ra = rank(a.brand), rb = rank(b.brand);
+      if (ra !== rb) return ra - rb;
+      var fa = fileRank(a.key), fb = fileRank(b.key);
+      if (fa !== fb) return fa - fb;
+      return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
+    });
     var js = '// Made by LrExport from LR/*.xmp (Lightroom look profiles). Fields: name, brand, kind, table size,' +
              ' table (base64 u16 RGB, ProPhoto gamma 1.8, red slowest)\n';
     js += 'window.LR_FILMS = [\n';

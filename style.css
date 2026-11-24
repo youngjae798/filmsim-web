@@ -129,6 +129,7 @@ body {
 .strength output { text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); }
 
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip-break { flex-basis: 100%; height: 4px; }
 .chip {
   border: 1px solid var(--line);
   background: transparent;

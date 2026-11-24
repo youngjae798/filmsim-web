@@ -298,7 +298,9 @@
   // ---------------------------------------------------------------- film list
 
   // Brands listed here come first, in this order; the rest keep their films.js order.
-  var BRAND_ORDER = ['Lightroom', 'Kodak', 'Fujifilm', 'Cine', 'Moods', 'Agfa', 'Polaroid', 'Rollei', 'More film', 'Ilford', 'Spektrafilm'];
+  var BRAND_ORDER = ['LR_Leica', 'LR_Ricoh', 'LR_Fujifilm', 'LR_Kodak',
+    'FILM_Cine', 'FILM_Moods', 'FILM_Agfa', 'FILM_Polaroid', 'FILM_Rollei', 'FILM_More film', 'FILM_Ilford',
+    'FILM_Spektrafilm', 'FILM_Kodak', 'FILM_Fujifilm'];
   var brands = [];
   FILMS.forEach(function (f) { if (brands.indexOf(f.b) < 0) brands.push(f.b); });
   brands = BRAND_ORDER.filter(function (b) { return brands.indexOf(b) >= 0; })
@@ -307,10 +309,21 @@
     return out.concat(FILMS.filter(function (f) { return f.b === b; }));
   }, []);
 
+  // "LR_Leica" -> "LR", "FILM_Kodak" -> "FILM" ("전체" has none); each group starts on its own row of chips
+  function brandGroup(b) {
+    var i = b.indexOf('_');
+    return i < 0 ? '' : b.slice(0, i);
+  }
+
   function buildBrands() {
     var box = $('brands');
     box.textContent = '';
-    [ALL].concat(brands).forEach(function (b) {
+    [ALL].concat(brands).forEach(function (b, i, list) {
+      if (i > 0 && brandGroup(b) !== brandGroup(list[i - 1])) {
+        var br = document.createElement('span');
+        br.className = 'chip-break';
+        box.appendChild(br);
+      }
       var n = b === ALL ? FILMS.length : FILMS.filter(function (f) { return f.b === b; }).length;
       var el = document.createElement('button');
       el.type = 'button';

@@ -1,6 +1,6 @@
 # FilmSim Web
 
-브라우저에서 사진에 FilmSim 카메라 앱의 필름 색감(238종)과 Lightroom 프로필 색감(23종)을 입혀 보는 페이지입니다.
+브라우저에서 사진에 FilmSim 카메라 앱의 필름 색감(238종)과 Lightroom 프로필 색감(32종)을 입혀 보는 페이지입니다.
 서버도, 설치도, 인터넷 연결도 필요 없습니다. 이 `WEB` 폴더를 통째로 다른 PC에 복사한 뒤
 `FilmSim_Web.html`을 더블클릭하면 됩니다(Windows, Mac 모두). 사진은 컴퓨터 밖으로 나가지 않습니다.
 
@@ -10,10 +10,11 @@
 2. 사진을 창에 끌어다 놓거나, **사진 열기**를 누르거나, 복사한 이미지를 Ctrl+V로 붙여 넣습니다.
    JPG, PNG 말고 Sony RAW(ARW)와 Panasonic RAW(.RAW)도 열 수 있습니다 (아래 "RAW 열기").
 3. 오른쪽 목록에서 필름을 고릅니다. 위쪽 칩으로 브랜드를 거르고, 검색창으로 이름을 찾습니다.
-   **Lightroom** 칩에는 `LR` 폴더의 Lightroom 프로필(Fujifilm, Kodak, Leica, Ricoh)이 모여 있습니다.
+   `LR_`로 시작하는 칩(**LR_Leica**, **LR_Ricoh**, **LR_Fujifilm**, **LR_Kodak**)에는 `LR` 폴더의 Lightroom 프로필이 브랜드별로 있습니다.
+   카메라 앱 필름은 `FILM_`로 시작하는 칩(**FILM_Kodak**, **FILM_Fujifilm**, **FILM_Cine** …)에 있어서, 같은 브랜드도 서로 섞이지 않습니다.
 4. **강도**로 효과를 줄입니다. 카메라 앱의 Strength, Lightroom 프로필의 양(Amount)과 같은 방식입니다.
 5. **원본 비교**를 누르고 있거나, 사진을 누르고 있거나, 스페이스바를 누르고 있으면 원본이 보입니다.
-6. **저장**을 누르면 원본 크기 JPEG(품질 92)가 `원본이름_브랜드 필름명.jpg`로 저장됩니다.
+6. **저장**을 누르면 원본 크기 JPEG(품질 92)가 `원본이름_브랜드 필름명.jpg`(예: `DSC0001_FILM_Kodak Portra 400.jpg`, `DSC0001_LR_Kodak Portra 400 B.jpg`)로 저장됩니다.
    강도가 100%보다 낮으면 이름 끝에 `60%`처럼 강도가 붙습니다.
 7. 필름을 여러 장 고르면 **저장 (N장)** 한 번으로 고른 필름마다 한 장씩, 고른 순서대로 저장됩니다.
    - Ctrl+클릭(Mac은 Cmd+클릭): 필름을 하나씩 더하거나 뺍니다.
@@ -39,7 +40,7 @@
 | `app.js` | 사진 열기, 필름 적용, 저장 |
 | `raw.js` | RAW 현상(Sony ARW, Panasonic RAW) |
 | `films.js` | 필름 238종의 톤 커브와 색 행렬 (`sonyalpha-film/app/assets`에서 생성) |
-| `lr.js` | Lightroom 프로필 23종의 3D 색 표 (`LR` 폴더에서 생성) |
+| `lr.js` | Lightroom 프로필 32종의 3D 색 표 (`LR` 폴더에서 생성) |
 | `SPEKTRAFILM_LICENSE.txt` | Spektrafilm 필름의 라이선스 (CC BY-SA 4.0) |
 | `assets/` | 앱의 필름 원본 데이터 (`sonyalpha-film/app/assets` 복사본: `films.txt`, `films/*.bin`). 변환 도구의 입력 |
 | `tools/make-films.html` | `assets`로 `films.js`를 만드는 변환 도구, 브라우저용 (Java 필요 없음) |
@@ -111,7 +112,8 @@ Java 8 이하에서는 동작하지 않습니다(`java -version`으로 확인). 
 
 ## Lightroom 프로필이 바뀌었을 때 lr.js 다시 만들기
 
-`LR/<브랜드>/*.xmp`를 모두 읽어 `lr.js` 하나로 묶습니다. 브랜드는 폴더 이름에서, 이름은 프로필 이름에서 가져옵니다.
+`LR/<브랜드>/*.xmp`를 모두 읽어 `lr.js` 하나로 묶습니다. 브랜드는 `LR_` + 폴더 이름(예: `LR_Leica`)이고, 이름은 프로필 이름에서 앞의 브랜드 이름을 뺀 것입니다.
+목록 순서는 Leica, Ricoh, Fujifilm, Kodak이고 그 밖의 브랜드는 뒤에 이름순으로 붙습니다(브랜드 안에서는 파일 이름순이고, Ricoh는 Negative Film, Positive Film, Vivid가, Fujifilm은 PROVIA, Velvia, REALA ACE가 맨 앞). 바꾸려면 두 도구의 `BRAND_ORDER`(브랜드 순서)와 `FILE_ORDER`(브랜드 안에서 앞에 둘 파일)를 함께 고칩니다.
 프로필을 더하려면 `.xmp`를 브랜드 폴더에 넣고 아래 중 하나를 실행합니다. 두 방법은 똑같은 `lr.js`를 만듭니다.
 RGB 표가 들어 있는 Look 프로필(ProPhoto RGB, 감마 1.8)만 읽을 수 있습니다.
 

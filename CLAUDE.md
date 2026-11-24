@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-FilmSim 카메라 앱의 필름 색감(238종)과 Lightroom 프로필(23종)을 브라우저에서 사진(JPG, PNG, Sony ARW, Panasonic RAW)에 입혀 보는 정적 웹 페이지입니다.
+FilmSim 카메라 앱의 필름 색감(238종)과 Lightroom 프로필(32종)을 브라우저에서 사진(JPG, PNG, Sony ARW, Panasonic RAW)에 입혀 보는 정적 웹 페이지입니다.
 사진 한 장을 미리보며 저장하거나, 폴더 안 사진 전체를 ZIP으로 받을 수 있습니다.
 사용법과 파일 설명은 `README.md`에 있습니다. 이 파일에는 코드를 고칠 때 지켜야 할 것만 적습니다.
 
@@ -22,18 +22,33 @@ FilmSim 카메라 앱의 필름 색감(238종)과 Lightroom 프로필(23종)을 
 생성 파일(**손으로 고치지 않습니다**):
 
 - `films.js`: `assets/`에서 `tools/make-films.html` 또는 `tools/WebExport.java`로 만듭니다. `window.FILMS`.
-  필드는 `n` 이름, `b` 브랜드, `k` 종류, `g` 톤 커브(base64, u16 × 1024), `m` 3×3 행렬(×1024)입니다.
+  필드는 `n` 이름, `b` 브랜드(`FILM_<브랜드>`), `k` 종류, `g` 톤 커브(base64, u16 × 1024), `m` 3×3 행렬(×1024)입니다.
 - `lr.js`: `LR/<브랜드>/*.xmp`에서 `tools/make-lr.html` 또는 `tools/LrExport.java`로 만듭니다. `window.LR_FILMS`.
-  필드는 `n` 이름(브랜드를 앞에 붙임), `b`는 항상 `Lightroom`, `k` 빈 값, `d` 표 한 변 크기,
+  필드는 `n` 이름(앞에 붙은 브랜드 이름은 뺌), `b` 브랜드(`LR_<폴더 이름>`), `k` 빈 값, `d` 표 한 변 크기,
   `t` 3D 표(base64, u16 × d³ × RGB, 빨강이 가장 느리게 바뀜, 0..65535 = ProPhoto RGB 감마 1.8)입니다.
 
 변환 도구의 입력(페이지는 읽지 않음)과 도구:
 
 - `assets/`: 카메라 앱(`sonyalpha-film/app/assets`)에서 복사한 필름 데이터.
-- `LR/`: Lightroom Look 프로필(.xmp, Camera Raw RGBTable). 브랜드는 폴더 이름입니다.
+- `LR/`: Lightroom Look 프로필(.xmp, Camera Raw RGBTable). 브랜드는 폴더 이름이고, 출처와 목록은 `LR/README.md`에 있습니다.
 - `tools/`: `films.js`용(`make-films.html`, `WebExport.java`)과 `lr.js`용(`make-lr.html`, `LrExport.java`) 변환 도구.
   **브라우저판과 Java판은 바이트 단위로 똑같은 결과를 내야 합니다.** 한쪽을 고치면 다른 쪽도 고칩니다.
   Java판은 Java 11 이상이 필요합니다(이 PC의 기본 `java`는 1.8이고, JDK 11은 `C:\Program Files\Microsoft\jdk-11.0.16.101-hotspot`에 있습니다).
+
+## Lightroom 프로필 더하기
+
+- 출처는 https://erlla.github.io/sony-a7m4-custom-firmware/ 의 `filters/<브랜드>/<이름>.xmp`입니다(브랜드 폴더는 `fuji`, `kodak`, `leica`, `ricoh`).
+  받은 파일을 `LR/<브랜드>/`(`Fujifilm`, `Kodak`, `Leica`, `Ricoh`)에 넣고 `lr.js`를 다시 만든 뒤, `LR/README.md` 표(ΔE00, 날짜는 그 페이지 값)를 고칩니다.
+- Ricoh Positive/Negative는 원본 이름이 중국어(`理光正片`/`理光负片`)라 `.xmp`의 `crs:Name`을 영어로 바꿔 두었습니다. 다시 받을 때 덮어쓰지 않습니다.
+
+## 브랜드 이름과 순서
+
+- 화면의 브랜드 칩은 `b` 값 그대로입니다. Lightroom 프로필은 `LR_`, 카메라 앱 필름은 `FILM_`로 시작해서 같은 브랜드끼리도 섞이지 않습니다.
+  이 접두사는 변환 도구가 붙입니다(`films.js`, `lr.js`를 손으로 고치지 않음).
+- 칩 순서는 `app.js`의 `BRAND_ORDER`입니다. 목록에 없는 브랜드는 맨 뒤에 데이터 순서로 붙으니, `LR`에 브랜드 폴더를 더하면 여기에도 넣습니다.
+  칩은 `_` 앞부분(`brandGroup()`)이 바뀔 때마다 `.chip-break`로 줄을 나눕니다(전체 / LR_ / FILM_).
+- 한 브랜드 안의 필름 순서는 데이터 순서입니다. `lr.js`는 두 변환 도구의 `BRAND_ORDER`(브랜드)와
+  `FILE_ORDER`(브랜드 안에서 맨 앞에 둘 파일, 나머지는 파일 이름순)로 정합니다. 바꿀 때는 두 도구를 똑같이 고칩니다.
 
 ## 색 계산
 
@@ -76,7 +91,6 @@ FilmSim 카메라 앱의 필름 색감(238종)과 Lightroom 프로필(23종)을 
 
 ## 화면 상태
 
-- 브랜드 순서는 `app.js`의 `BRAND_ORDER`에서 정합니다(지금은 Lightroom이 맨 앞). 목록에 없는 브랜드는 맨 뒤에 데이터 순서로 붙습니다.
 - 필름 선택은 `state.picked`(저장할 필름들, 고른 순서)와 `state.film`(미리보기에 보이는 필름)으로 나뉩니다.
   선택을 바꾼 뒤에는 `refresh()`로 썸네일 표시와 저장 버튼을 맞추고, 미리보기는 `show()`/`render()`로 갱신합니다.
 - `state.image`는 `<img>`(JPG, PNG) 또는 `<canvas>`(현상한 RAW)입니다. 둘 다 `drawImage`로 그리고, 크기는 `sizeOf()`로 읽습니다.
@@ -115,6 +129,8 @@ FilmSim 카메라 앱의 필름 색감(238종)과 Lightroom 프로필(23종)을 
     ZIP 나누기는 `ZIP_LIMIT`을 작게 바꾼 `app.js` 사본으로 확인합니다.
   - 헤드리스에서는 `requestAnimationFrame`이 드물게 돌아 화면 갱신이 늦게 보일 수 있습니다. 결과는 고정 시간 대신 조건이 맞을 때까지 기다려서 읽습니다
     (예: 사진 열기는 `#view`의 너비가 커질 때까지, 저장은 `#save`가 켜질 때까지). 썸네일 캔버스도 있으니 "아무 캔버스나 생김"으로 기다리지 않습니다.
+  - 필름 카드를 누르고 나면 `#caption`이 그 필름 이름이 될 때까지 기다립니다. 사진을 연 직후의 첫 클릭이나 연달아 누른 클릭은
+    헤드리스에서 가끔 반영되지 않으니, 안 바뀌면 다시 누릅니다. `.film`은 목록을 다시 그리면 바뀌므로 누를 때마다 새로 찾습니다.
   - 저장하려면 먼저 필름을 골라야 합니다. `.film` 목록의 0번은 "원본"이라 1번 이후를 누릅니다.
   - 원본 크기 RAW로 저장과 폴더 일괄 저장을 한 번에 돌리면 `--virtual-time-budget` 안에 끝나지 않아 결과가 잘립니다. 한 번에 하나씩 확인합니다.
   - 결과 그림은 `canvas.toDataURL()`을 `<pre>`에 적어 파일로 꺼내 눈으로 봅니다.
@@ -127,3 +143,6 @@ FilmSim 카메라 앱의 필름 색감(238종)과 Lightroom 프로필(23종)을 
   - 카메라 JPEG(원본 크기)를 node에서 픽셀로 쓰려면 PowerShell `System.Drawing.Bitmap`의 `LockBits`(24bpp, BGR 순서)로 풀어 파일로 씁니다.
   - 내부 함수가 필요하면 `eval` 전에 소스 문자열을 바꿔 꺼냅니다(예: `develop()` 첫 줄에서 센서 데이터를 그대로 돌려주게 함).
 - 변환 도구를 고쳤다면 Java판과 브라우저판 출력이 같은지 비교합니다(브라우저판은 `#dir` 입력의 `files`를 `Object.defineProperty`로 채우고 `change`를 보냄).
+  - 내려받은 blob을 `crypto.subtle.digest('SHA-256')`으로 재서 Java 출력의 `sha256sum`과 비교합니다. 정렬도 확인하도록 파일을 거꾸로 넣습니다.
+  - `make-films.html`은 파일이 239개라 오래 걸립니다. `#save`가 켜질 때까지 넉넉히(가상 시간 수백 초) 기다립니다.
+  - 도구를 고치기 전에 지금 도구로 다시 만든 결과가 저장소의 `films.js`/`lr.js`와 같은지 먼저 봅니다. 그래야 바뀐 부분만 비교할 수 있습니다.

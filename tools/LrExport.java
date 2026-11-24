@@ -7,8 +7,8 @@ import java.io.Writer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
-import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.regex.Matcher;
@@ -26,6 +26,23 @@ import java.util.zip.Inflater;
  *   java LrExport.java <LR dir> <out lr.js>
  */
 public class LrExport {
+    // brands in this order first, any other brand after them by name.
+    // Within a brand, files in FILE_ORDER first (in that order), the rest by name.
+    // tools/make-lr.html has the same lists.
+    static final List<String> BRAND_ORDER = Arrays.asList("Leica", "Ricoh", "Fujifilm", "Kodak");
+    static final List<String> FILE_ORDER = Arrays.asList("Ricoh/ricoh-negative.xmp", "Ricoh/ricoh-positive.xmp", "Ricoh/ricoh-vivid.xmp",
+            "Fujifilm/provia.xmp", "Fujifilm/velvia.xmp", "Fujifilm/reala-ace.xmp");
+
+    static int rank(String path) {
+        int i = BRAND_ORDER.indexOf(path.substring(0, path.indexOf('/')));
+        return i < 0 ? BRAND_ORDER.size() : i;
+    }
+
+    static int fileRank(String path) {
+        int i = FILE_ORDER.indexOf(path);
+        return i < 0 ? FILE_ORDER.size() : i;
+    }
+
     static final String DIGITS = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ.-:+=^!/*?`'|()[]{}@%$#";
 
     public static void main(String[] args) throws Exception {
@@ -42,7 +59,8 @@ public class LrExport {
             if (fs == null) continue;
             for (File f : fs) if (f.isFile() && f.getName().toLowerCase(Locale.ROOT).endsWith(".xmp")) paths.add(dir.getName() + "/" + f.getName());
         }
-        Collections.sort(paths);
+        paths.sort((a, b) -> rank(a) != rank(b) ? rank(a) - rank(b)
+                : fileRank(a) != fileRank(b) ? fileRank(a) - fileRank(b) : a.compareTo(b));
         StringBuilder js = new StringBuilder("// Made by LrExport from LR/*.xmp (Lightroom look profiles). Fields: name, brand, kind, table size,"
                 + " table (base64 u16 RGB, ProPhoto gamma 1.8, red slowest)\n");
         js.append("window.LR_FILMS = [\n");
@@ -69,7 +87,8 @@ public class LrExport {
         if (!tab.find()) throw new IOException("no crs:Table_" + id.group(1));
         Matcher nm = Pattern.compile("<crs:Name>[\\s\\S]*?<rdf:li[^>]*>([\\s\\S]*?)</rdf:li>").matcher(xmp);
         String name = nm.find() ? unescape(nm.group(1)).trim() : "";
-        if (!name.toLowerCase(Locale.ROOT).startsWith(brand.toLowerCase(Locale.ROOT) + " ")) name = brand + " " + name;
+        // the brand goes in b ("LR_<brand>"), so drop it from the front of the name
+        if (name.toLowerCase(Locale.ROOT).startsWith(brand.toLowerCase(Locale.ROOT) + " ")) name = name.substring(brand.length() + 1).trim();
 
         // Adobe's base-85 text, then a little-endian u32 size and zlib data
         byte[] packed = base85(unescape(tab.group(1)).replaceAll("\\s", ""));
@@ -109,7 +128,7 @@ public class LrExport {
                         q += 2;
                     }
                 }
-        return " {n:" + str(name) + ",b:\"Lightroom\",k:\"\",d:" + d + ",t:\"" + Base64.getEncoder().encodeToString(t) + "\"},\n";
+        return " {n:" + str(name) + ",b:" + str("LR_" + brand) + ",k:\"\",d:" + d + ",t:\"" + Base64.getEncoder().encodeToString(t) + "\"},\n";
     }
 
     /** Every 5 characters hold 4 bytes as a little-endian base-85 number; a short last group holds one byte less than its length. */

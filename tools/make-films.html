@@ -71,6 +71,7 @@
     var lines = (await readText(txt)).replace(/^﻿/, '').split(/\r\n|\n|\r/);
     var js = '// Made by WebExport from app/assets. Fields: name, brand, kind, curve (base64 u16 x1024), matrix x1024\n';
     js += 'window.FILMS = [\n';
+    // brand is "FILM_<brand>" to tell these apart from the Lightroom looks ("LR_<brand>")
     var n = 0, missing = [];
     for (var li = 0; li < lines.length; li++) {
       var line = lines[li];
@@ -88,7 +89,7 @@
       }
       var m = [];
       for (var j = 0; j < 9; j++) m.push(dv.getInt32(4 + 4096 + j * 4));
-      js += ' {n:' + str(f[1] || '') + ',b:' + str(f[2] || '') + ',k:' + str(f.length > 3 ? f[3] : '') +
+      js += ' {n:' + str(f[1] || '') + ',b:' + str('FILM_' + (f[2] || '')) + ',k:' + str(f.length > 3 ? f[3] : '') +
             ',g:"' + btoa(curve) + '",m:[' + m.join(',') + ']},\n';
       n++;
     }

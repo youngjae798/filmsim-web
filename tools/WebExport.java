@@ -26,6 +26,7 @@ public class WebExport {
         File assets = new File(args[0]);
         StringBuilder js = new StringBuilder("// Made by WebExport from app/assets. Fields: name, brand, kind, curve (base64 u16 x1024), matrix x1024\n");
         js.append("window.FILMS = [\n");
+        // brand is "FILM_<brand>" to tell these apart from the Lightroom looks ("LR_<brand>")
         BufferedReader br = new BufferedReader(new InputStreamReader(new FileInputStream(new File(assets, "films.txt")), "UTF-8"));
         String line;
         int n = 0;
@@ -40,7 +41,7 @@ public class WebExport {
             }
             StringBuilder m = new StringBuilder();
             for (int i = 0; i < 9; i++) m.append(i == 0 ? "" : ",").append(lp[1][i]);
-            js.append(" {n:").append(str(f[1])).append(",b:").append(str(f[2])).append(",k:").append(str(f.length > 3 ? f[3] : ""))
+            js.append(" {n:").append(str(f[1])).append(",b:").append(str("FILM_" + f[2])).append(",k:").append(str(f.length > 3 ? f[3] : ""))
                     .append(",g:\"").append(Base64.getEncoder().encodeToString(curve)).append("\",m:[").append(m).append("]},\n");
             n++;
         }
