@@ -364,24 +364,24 @@
   var STANDARD_TONE = [0, 6, 11, 17, 26, 45, 67, 86, 103, 119, 134, 149, 162, 175, 187, 202, 211,
     216, 219, 223, 226, 228, 231, 233, 235, 238, 240, 243, 245, 247, 249, 252, 255];
 
-  /** Output tones from a fixed curve such as STANDARD_TONE (knots evenly spaced in encoded sRGB). */
+  /** Output tones (0..255, unrounded) from a fixed curve such as STANDARD_TONE (knots evenly spaced in encoded sRGB). */
   function curveTable(curve) {
-    var out = new Uint8Array(LUT_N + 1), n = curve.length - 1;
+    var out = new Float32Array(LUT_N + 1), n = curve.length - 1;
     for (var i = 0; i <= LUT_N; i++) {
       var x = srgbEncode(i / LUT_N) * n, k = Math.min(n - 1, Math.floor(x));
-      out[i] = Math.round(curve[k] + (curve[k + 1] - curve[k]) * (x - k));
+      out[i] = curve[k] + (curve[k + 1] - curve[k]) * (x - k);
     }
     return out;
   }
 
-  /** Output tones: each channel goes through the curve that gives the developed picture the brightness
-   *  distribution (histogram of luma) of the camera's JPEG preview. Without a preview, plain sRGB. */
+  /** Output tones (0..255, unrounded): each channel goes through the curve that gives the developed picture the
+   *  brightness distribution (histogram of luma) of the camera's JPEG preview. Without a preview, plain sRGB. */
   function toneTable(sample, preview) {
-    var out = new Uint8Array(LUT_N + 1), i;
+    var out = new Float32Array(LUT_N + 1), i;
     var enc = new Float64Array(LUT_N + 1);
     for (i = 0; i <= LUT_N; i++) enc[i] = srgbEncode(i / LUT_N);
     if (!preview || sample.length < 1000) {
-      for (i = 0; i <= LUT_N; i++) out[i] = Math.round(enc[i] * 255);
+      for (i = 0; i <= LUT_N; i++) out[i] = enc[i] * 255;
       return out;
     }
     // histograms of encoded luma: developed sample (1024 bins) and preview (256 levels)
@@ -416,7 +416,7 @@
     for (i = 1; i <= B; i++) if (sm[i] < sm[i - 1]) sm[i] = sm[i - 1];
     for (i = 0; i <= LUT_N; i++) {
       var x = enc[i] * B, k0 = Math.min(B - 1, Math.floor(x)), f = x - k0;
-      out[i] = Math.max(0, Math.min(255, Math.round(sm[k0] * (1 - f) + sm[k0 + 1] * f)));
+      out[i] = Math.max(0, Math.min(255, sm[k0] * (1 - f) + sm[k0 + 1] * f));
     }
     return out;
   }
@@ -569,6 +569,172 @@
     return { w: w, h: h, data: data, cfa: cfa, black: black, white: white, wb: meta.wb };
   }
 
+  // ---------------------------------------------------------------- noise
+
+  // Cameras smooth noise in their own JPEGs; a plain development shows grain and coloured blotches, which film looks
+  // make stronger. Development runs in strips of rows, each with a margin above and below for the filters.
+  // The filters work on Y (luma) and on B - Y, R - Y (chroma) of the toned picture, 0..255 unrounded, and how much
+  // they smooth follows the noise measured in the picture (noiseLevel), so clean files are left nearly as they are.
+  var NR_STRIP = 256, NR_MARGIN = 8;
+  var NR_LUMA = 2, NR_CHROMA = 3;    // filter ranges in units of the measured noise
+  var NR_RANGE = new Float32Array(1025);   // exp(-u / 2) at u = i / 64; the last entry stays 0
+  for (var nri = 0; nri < 1024; nri++) NR_RANGE[nri] = Math.exp(-nri / 128);
+  var NR_LUMA_R = 2, NR_CHROMA_R = 3;   // filter radii (chroma in half-size pixels)
+  var NR_LUMA_SPACE = gaussian(NR_LUMA_R, 1.5), NR_CHROMA_SPACE = gaussian(NR_CHROMA_R, 2);
+
+  /** Weights of a 1-D gaussian with standard deviation s at -r..r. */
+  function gaussian(r, s) {
+    var out = new Float32Array(2 * r + 1);
+    for (var t = -r; t <= r; t++) out[t + r] = Math.exp(-t * t / (2 * s * s));
+    return out;
+  }
+
+  /** Working planes for `rows` rows of width w: Y, U (B - Y), V (R - Y), filtered luma L, their half-size versions
+   *  hY, hU, hV, the half-size chroma between filter passes tU, tV and when filtered fU, fV. */
+  function planes(w, rows) {
+    var n = w * rows, m = ((w + 1) >> 1) * ((rows + 1) >> 1);
+    return {
+      Y: new Float32Array(n), U: new Float32Array(n), V: new Float32Array(n), L: new Float32Array(n),
+      hY: new Float32Array(m), hU: new Float32Array(m), hV: new Float32Array(m),
+      tU: new Float32Array(m), tV: new Float32Array(m), fU: new Float32Array(m), fV: new Float32Array(m)
+    };
+  }
+
+  /** Half-size planes of the first n rows: the mean of each 2x2. */
+  function halve(P, w, n) {
+    var hw = (w + 1) >> 1, hn = (n + 1) >> 1, Y = P.Y, U = P.U, V = P.V;
+    for (var hy = 0; hy < hn; hy++) {
+      var ra = 2 * hy * w, rb = Math.min(n - 1, 2 * hy + 1) * w;
+      for (var hx = 0; hx < hw; hx++) {
+        var xa = 2 * hx, xb = Math.min(w - 1, xa + 1), j = hy * hw + hx;
+        P.hY[j] = (Y[ra + xa] + Y[ra + xb] + Y[rb + xa] + Y[rb + xb]) * 0.25;
+        P.hU[j] = (U[ra + xa] + U[ra + xb] + U[rb + xa] + U[rb + xb]) * 0.25;
+        P.hV[j] = (V[ra + xa] + V[ra + xb] + V[rb + xa] + V[rb + xb]) * 0.25;
+      }
+    }
+  }
+
+  /** Adds to out, for each 8x8 block of plane A (w wide, n rows), the mean square difference of pixels two apart,
+   *  leaving out blocks that are clipped or nearly black in the luma plane G. */
+  function blockNoise(A, G, w, n, out) {
+    for (var by = 0; by + 8 <= n; by += 8) {
+      for (var bx = 0; bx + 10 <= w; bx += 8) {
+        var s = 0, gmax = 0, gsum = 0;
+        for (var y = by; y < by + 8; y++) {
+          for (var x = bx, i = y * w + bx; x < bx + 8; x++, i++) {
+            var d = A[i] - A[i + 2], g = G[i];
+            s += d * d; gsum += g;
+            if (g > gmax) gmax = g;
+          }
+        }
+        if (gmax < 250 && gsum > 64 * 4) out.push(s / 64);
+      }
+    }
+  }
+
+  /** Noise of the developed picture as standard deviations (0..255): y of full-size luma, hy and c of half-size
+   *  luma and chroma. From blocks in bands spread over the picture; the quietest fifth of the blocks stands for
+   *  flat areas, so detail is not taken for noise. */
+  function noiseLevel(demosaic, w, h, P) {
+    var rows = Math.min(32, h), bands = Math.max(1, Math.min(16, Math.floor(h / rows)));
+    var hw = (w + 1) >> 1, ly = [], lhy = [], lhu = [], lhv = [];
+    for (var k = 0; k < bands; k++) {
+      var y0 = Math.floor((h - rows) * (k + 0.5) / bands) & ~1;
+      demosaic(y0, y0 + rows, P);
+      halve(P, w, rows);
+      blockNoise(P.Y, P.Y, w, rows, ly);
+      blockNoise(P.hY, P.hY, hw, rows >> 1, lhy);
+      blockNoise(P.hU, P.hY, hw, rows >> 1, lhu);
+      blockNoise(P.hV, P.hY, hw, rows >> 1, lhv);
+    }
+    function sd(list) {
+      if (!list.length) return 0;
+      list.sort(function (a, b) { return a - b; });
+      return Math.sqrt(list[Math.floor(list.length * 0.2)] / 2);
+    }
+    return { y: sd(ly), hy: sd(lhy), c: (sd(lhu) + sd(lhv)) / 2 };
+  }
+
+  /** Smooths rows r0..r1-1 of the n rows in P: luma into L, chroma at half size into fU, fV.
+   *  Both filters are bilateral and separable (a pass along rows, then one along columns). */
+  function denoise(P, w, n, r0, r1, noise) {
+    halve(P, w, n);   // U and V are free after this; U holds the luma between passes
+    var sy = Math.max(0.05, noise.y * NR_LUMA), inv = 64 / (sy * sy);
+    smoothLuma(P.Y, P.U, w, n, Math.max(0, r0 - NR_LUMA_R), Math.min(n, r1 + NR_LUMA_R), 1, inv);
+    smoothLuma(P.U, P.L, w, n, r0, r1, w, inv);
+    var hw = (w + 1) >> 1, hn = (n + 1) >> 1;
+    var sc = Math.max(0.05, noise.c * NR_CHROMA), sl = Math.max(0.05, noise.hy * NR_CHROMA);
+    var invC = 64 / (2 * sc * sc), invL = 64 / (sl * sl);
+    smoothChroma(P.hY, P.hU, P.hV, P.tU, P.tV, hw, hn, 1, invC, invL);
+    smoothChroma(P.hY, P.tU, P.tV, P.fU, P.fV, hw, hn, hw, invC, invL);
+  }
+
+  /** One pass of the luma filter over rows r0..r1-1 of src (w x n) into dst, along rows (step 1) or columns
+   *  (step w). inv scales a squared difference to an NR_RANGE index. */
+  function smoothLuma(src, dst, w, n, r0, r1, step, inv) {
+    var S = NR_LUMA_SPACE, r = NR_LUMA_R, len = step === 1 ? w : n, s0 = S[0], s1 = S[1], s2 = S[2];
+    for (var y = r0; y < r1; y++) {
+      for (var x = 0, i = y * w; x < w; x++, i++) {
+        var pos = step === 1 ? x : y, c = src[i];
+        if (pos >= 2 && pos < len - 2) {   // the usual case written out (radius 2), twice as fast
+          var a = src[i - 2 * step], b = src[i - step], e = src[i + step], f = src[i + 2 * step];
+          var wa = s0 * rangeWeight(a - c, inv), wb = s1 * rangeWeight(b - c, inv);
+          var we = s1 * rangeWeight(e - c, inv), wf = s0 * rangeWeight(f - c, inv);
+          dst[i] = (s2 * c + wa * a + wb * b + we * e + wf * f) / (s2 + wa + wb + we + wf);
+          continue;
+        }
+        var t0 = pos < r ? -pos : -r, t1 = pos + r >= len ? len - 1 - pos : r, sum = 0, ws = 0;
+        for (var t = t0; t <= t1; t++) {
+          var v = src[i + t * step], wt = S[t + r] * rangeWeight(v - c, inv);
+          sum += wt * v; ws += wt;
+        }
+        dst[i] = sum / ws;
+      }
+    }
+  }
+
+  /** Bilateral weight of a difference d; inv scales d * d to an NR_RANGE index. */
+  function rangeWeight(d, inv) {
+    var u = d * d * inv;
+    return u < 1024 ? NR_RANGE[u | 0] : 0;
+  }
+
+  /** One pass of the chroma filter over the half-size planes (hw x hn): sU, sV into dU, dV, along rows (step 1)
+   *  or columns (step hw). It also stops at edges of the luma gY; invC and invL scale squared chroma and luma
+   *  differences to an NR_RANGE index. */
+  function smoothChroma(gY, sU, sV, dU, dV, hw, hn, step, invC, invL) {
+    var S = NR_CHROMA_SPACE, R = NR_RANGE, r = NR_CHROMA_R, len = step === 1 ? hw : hn;
+    for (var y = 0; y < hn; y++) {
+      for (var x = 0, j = y * hw; x < hw; x++, j++) {
+        var pos = step === 1 ? x : y, t0 = pos < r ? -pos : -r, t1 = pos + r >= len ? len - 1 - pos : r;
+        var cy = gY[j], cu = sU[j], cv = sV[j], su = 0, sv = 0, ws = 0;
+        for (var t = t0; t <= t1; t++) {
+          var q = j + t * step, a = gY[q] - cy, bu = sU[q], bv = sV[q], du = bu - cu, dv = bv - cv;
+          var e = (du * du + dv * dv) * invC + a * a * invL;
+          if (e < 1024) { var wt = S[t + r] * R[e | 0]; su += wt * bu; sv += wt * bv; ws += wt; }
+        }
+        dU[j] = su / ws; dV[j] = sv / ws;
+      }
+    }
+  }
+
+  /** Hot and dead photosites in normalised sensor data (in place): a value far outside its 8 same-colour
+   *  neighbours two pixels away becomes the mean of the nearest four. */
+  function fixDefects(data, w, h) {
+    for (var y = 2; y < h - 2; y++) {
+      for (var x = 2, i = y * w + 2; x < w - 2; x++, i++) {
+        var c = data[i], n = data[i - 2 * w], s = data[i + 2 * w], e = data[i + 2], v = data[i - 2];
+        var lo = n < s ? n : s, hi = n < s ? s : n;
+        if (e < lo) lo = e; else if (e > hi) hi = e;
+        if (v < lo) lo = v; else if (v > hi) hi = v;
+        if (c <= hi * 2 + 4096 && c * 2 + 4096 >= lo) continue;
+        var d1 = data[i - 2 * w - 2], d2 = data[i - 2 * w + 2], d3 = data[i + 2 * w - 2], d4 = data[i + 2 * w + 2];
+        lo = Math.min(lo, d1, d2, d3, d4); hi = Math.max(hi, d1, d2, d3, d4);
+        if (c > hi * 2 + 4096 || c * 2 + 4096 < lo) data[i] = (n + s + e + v + 2) >> 2;
+      }
+    }
+  }
+
   /** Develops sensor data (see sensor()) into RGBA pixels, turned by the EXIF orientation. The tones follow
    *  toneCurve when given (see curveTable), else the preview's (see toneTable). */
   function develop(s, model, orientation, previewPixels, toneCurve) {
@@ -588,6 +754,7 @@
       var m0 = maps[(y & 1) * 2], m1 = maps[(y & 1) * 2 + 1], r = y * w;
       for (x = 0; x < w; x += 2) { data[r + x] = m0[data[r + x]]; if (x + 1 < w) data[r + x + 1] = m1[data[r + x + 1]]; }
     }
+    fixDefects(data, w, h);
 
     var M = camToSrgb(model);
     // a quick half-size development of every 8th Bayer quad, for the tone curve
@@ -624,50 +791,82 @@
         default: return y * ow + x;
       }
     }
-    var step = orientation === 1 ? 4 : 0;   // plain orientation: consecutive pixels
     var k = 1 / 65535 * LUT_N / 8;          // kernels sum to 8x the value; to LUT index
 
-    // Malvar-He-Cutler demosaic; rows and columns past the edge are mirrored (keeps the CFA colour)
+    // Malvar-He-Cutler demosaic of rows y0..y1-1 into the planes of P (row y at (y - y0) * w), as Y, B - Y, R - Y;
+    // rows and columns past the edge are mirrored (keeps the CFA colour)
     var col = [0, 0, 0];
     function at(xx, yy) {
       if (xx < 0) xx = -xx; else if (xx >= w) xx = 2 * (w - 1) - xx;
       if (yy < 0) yy = -yy; else if (yy >= h) yy = 2 * (h - 1) - yy;
       return data[yy * w + xx];
     }
-    for (y = 0; y < h; y++) {
-      var o = step ? y * w * 4 : 0;
-      var edgeY = y < 2 || y >= h - 2;
-      var cfaRow = (y & 1) * 2;
-      for (x = 0; x < w; x++) {
-        var c = cfa[cfaRow + (x & 1)], C, N1, S1, E1, W1, N2, S2, E2, W2, D;
-        if (edgeY || x < 2 || x >= w - 2) {
-          C = at(x, y); N1 = at(x, y - 1); S1 = at(x, y + 1); E1 = at(x + 1, y); W1 = at(x - 1, y);
-          N2 = at(x, y - 2); S2 = at(x, y + 2); E2 = at(x + 2, y); W2 = at(x - 2, y);
-          D = at(x - 1, y - 1) + at(x + 1, y - 1) + at(x - 1, y + 1) + at(x + 1, y + 1);
-        } else {
-          var i0 = y * w + x;
-          C = data[i0]; N1 = data[i0 - w]; S1 = data[i0 + w]; E1 = data[i0 + 1]; W1 = data[i0 - 1];
-          N2 = data[i0 - 2 * w]; S2 = data[i0 + 2 * w]; E2 = data[i0 + 2]; W2 = data[i0 - 2];
-          D = data[i0 - w - 1] + data[i0 - w + 1] + data[i0 + w - 1] + data[i0 + w + 1];
+    function demosaic(y0, y1, P) {
+      var PY = P.Y, PU = P.U, PV = P.V;
+      for (var y = y0; y < y1; y++) {
+        var o = (y - y0) * w;
+        var edgeY = y < 2 || y >= h - 2;
+        var cfaRow = (y & 1) * 2;
+        for (var x = 0; x < w; x++) {
+          var c = cfa[cfaRow + (x & 1)], C, N1, S1, E1, W1, N2, S2, E2, W2, D;
+          if (edgeY || x < 2 || x >= w - 2) {
+            C = at(x, y); N1 = at(x, y - 1); S1 = at(x, y + 1); E1 = at(x + 1, y); W1 = at(x - 1, y);
+            N2 = at(x, y - 2); S2 = at(x, y + 2); E2 = at(x + 2, y); W2 = at(x - 2, y);
+            D = at(x - 1, y - 1) + at(x + 1, y - 1) + at(x - 1, y + 1) + at(x + 1, y + 1);
+          } else {
+            var i0 = y * w + x;
+            C = data[i0]; N1 = data[i0 - w]; S1 = data[i0 + w]; E1 = data[i0 + 1]; W1 = data[i0 - 1];
+            N2 = data[i0 - 2 * w]; S2 = data[i0 + 2 * w]; E2 = data[i0 + 2]; W2 = data[i0 - 2];
+            D = data[i0 - w - 1] + data[i0 - w + 1] + data[i0 + w - 1] + data[i0 + w + 1];
+          }
+          var cross2 = N2 + S2 + E2 + W2;
+          if (c === 1) {
+            var hk = 5 * C + 4 * (W1 + E1) - D - (W2 + E2) + 0.5 * (N2 + S2);
+            var vk = 5 * C + 4 * (N1 + S1) - D - (N2 + S2) + 0.5 * (W2 + E2);
+            col[1] = 8 * C;
+            if (cfa[cfaRow + ((x + 1) & 1)] === 0) { col[0] = hk; col[2] = vk; } else { col[0] = vk; col[2] = hk; }
+          } else {
+            col[c] = 8 * C;
+            col[1] = 4 * C + 2 * (N1 + S1 + E1 + W1) - cross2;
+            col[2 - c] = 6 * C + 2 * D - 1.5 * cross2;
+          }
+          var R = col[0], G = col[1], Bl = col[2];
+          var vr = (M[0] * R + M[1] * G + M[2] * Bl) * k, vg = (M[3] * R + M[4] * G + M[5] * Bl) * k, vb = (M[6] * R + M[7] * G + M[8] * Bl) * k;
+          var tr = tone[vr <= 0 ? 0 : vr >= LUT_N ? LUT_N : (vr + 0.5) | 0];
+          var tg = tone[vg <= 0 ? 0 : vg >= LUT_N ? LUT_N : (vg + 0.5) | 0];
+          var tb = tone[vb <= 0 ? 0 : vb >= LUT_N ? LUT_N : (vb + 0.5) | 0];
+          var ty = 0.299 * tr + 0.587 * tg + 0.114 * tb;
+          PY[o + x] = ty; PU[o + x] = tb - ty; PV[o + x] = tr - ty;
         }
-        var cross2 = N2 + S2 + E2 + W2;
-        if (c === 1) {
-          var hk = 5 * C + 4 * (W1 + E1) - D - (W2 + E2) + 0.5 * (N2 + S2);
-          var vk = 5 * C + 4 * (N1 + S1) - D - (N2 + S2) + 0.5 * (W2 + E2);
-          col[1] = 8 * C;
-          if (cfa[cfaRow + ((x + 1) & 1)] === 0) { col[0] = hk; col[2] = vk; } else { col[0] = vk; col[2] = hk; }
-        } else {
-          col[c] = 8 * C;
-          col[1] = 4 * C + 2 * (N1 + S1 + E1 + W1) - cross2;
-          col[2 - c] = 6 * C + 2 * D - 1.5 * cross2;
+      }
+    }
+
+    // develop in strips with a margin for the noise filters, then turn and write out
+    var P = planes(w, NR_STRIP + 2 * NR_MARGIN);
+    var noise = noiseLevel(demosaic, w, h, P);
+    // chroma comes back from half size: each column's two half-size neighbours and the weight of the second
+    var hw = (w + 1) >> 1, hx0 = new Int32Array(w), hx1 = new Int32Array(w), wx = new Float32Array(w);
+    for (x = 0; x < w; x++) {
+      var fx = Math.min(hw - 1, Math.max(0, (x - 0.5) / 2));
+      hx0[x] = fx | 0; hx1[x] = Math.min(hw - 1, hx0[x] + 1); wx[x] = fx - hx0[x];
+    }
+    for (var y0 = 0; y0 < h; y0 += NR_STRIP) {
+      var y1 = Math.min(h, y0 + NR_STRIP), a = Math.max(0, y0 - NR_MARGIN), b = Math.min(h, y1 + NR_MARGIN);
+      var hn = (b - a + 1) >> 1;
+      demosaic(a, b, P);
+      denoise(P, w, b - a, y0 - a, y1 - a, noise);
+      for (y = y0; y < y1; y++) {
+        var row = (y - a) * w, o = y * ow * 4;
+        var fy = Math.min(hn - 1, Math.max(0, (y - a - 0.5) / 2)), hy0 = fy | 0, wy = fy - hy0;
+        var ra = hy0 * hw, rb = Math.min(hn - 1, hy0 + 1) * hw;
+        for (x = 0; x < w; x++) {
+          var p00 = ra + hx0[x], p01 = ra + hx1[x], p10 = rb + hx0[x], p11 = rb + hx1[x], fw = wx[x];
+          var tu = (P.fU[p00] * (1 - fw) + P.fU[p01] * fw) * (1 - wy) + (P.fU[p10] * (1 - fw) + P.fU[p11] * fw) * wy;
+          var tv = (P.fV[p00] * (1 - fw) + P.fV[p01] * fw) * (1 - wy) + (P.fV[p10] * (1 - fw) + P.fV[p11] * fw) * wy;
+          var ty = P.L[row + x], tr = ty + tv, tb = ty + tu, tg = (ty - 0.299 * tr - 0.114 * tb) / 0.587;
+          var d = orientation === 1 ? o + x * 4 : dest(x, y) * 4;
+          rgba[d] = tr; rgba[d + 1] = tg; rgba[d + 2] = tb; rgba[d + 3] = 255;
         }
-        var R = col[0], G = col[1], Bl = col[2];
-        var vr = (M[0] * R + M[1] * G + M[2] * Bl) * k, vg = (M[3] * R + M[4] * G + M[5] * Bl) * k, vb = (M[6] * R + M[7] * G + M[8] * Bl) * k;
-        var d = step ? o + x * 4 : dest(x, y) * 4;
-        rgba[d] = tone[vr <= 0 ? 0 : vr >= LUT_N ? LUT_N : (vr + 0.5) | 0];
-        rgba[d + 1] = tone[vg <= 0 ? 0 : vg >= LUT_N ? LUT_N : (vg + 0.5) | 0];
-        rgba[d + 2] = tone[vb <= 0 ? 0 : vb >= LUT_N ? LUT_N : (vb + 0.5) | 0];
-        rgba[d + 3] = 255;
       }
     }
     return { width: ow, height: oh, data: rgba, known: !!CAMERAS[model] };
