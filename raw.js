@@ -575,12 +575,17 @@
   // make stronger. Development runs in strips of rows, each with a margin above and below for the filters.
   // The filters work on Y (luma) and on B - Y, R - Y (chroma) of the toned picture, 0..255 unrounded, and how much
   // they smooth follows the noise measured in the picture (noiseLevel), so clean files are left nearly as they are.
-  var NR_STRIP = 256, NR_MARGIN = 8;
+  // Each filter also runs again at a coarser size (luma at half and quarter size, chroma at quarter size): the
+  // fine filters only reach a couple of pixels, and blotches a few to tens of pixels wide would stay, which
+  // film looks that add contrast make plain in skies. The coarse result comes back as the change it made, scaled up.
+  // The margin covers the quarter-size filters (4 x radius 3, at a strip start that is a multiple of 4).
+  var NR_STRIP = 256, NR_MARGIN = 16;
   var NR_LUMA = 2, NR_CHROMA = 3;    // filter ranges in units of the measured noise
   var NR_RANGE = new Float32Array(1025);   // exp(-u / 2) at u = i / 64; the last entry stays 0
   for (var nri = 0; nri < 1024; nri++) NR_RANGE[nri] = Math.exp(-nri / 128);
-  var NR_LUMA_R = 2, NR_CHROMA_R = 3;   // filter radii (chroma in half-size pixels)
+  var NR_LUMA_R = 2, NR_CHROMA_R = 3, NR_COARSE_R = 3;   // filter radii (chroma and coarse luma in their own pixels)
   var NR_LUMA_SPACE = gaussian(NR_LUMA_R, 1.5), NR_CHROMA_SPACE = gaussian(NR_CHROMA_R, 2);
+  var NR_COARSE_SPACE = gaussian(NR_COARSE_R, 1.5);
 
   /** Weights of a 1-D gaussian with standard deviation s at -r..r. */
   function gaussian(r, s) {
@@ -590,14 +595,47 @@
   }
 
   /** Working planes for `rows` rows of width w: Y, U (B - Y), V (R - Y), filtered luma L, their half-size versions
-   *  hY, hU, hV, the half-size chroma between filter passes tU, tV and when filtered fU, fV. */
+   *  hY, hU, hV, the half-size chroma between filter passes tU, tV and when filtered fU, fV, and quarter-size
+   *  planes qY, qU, qV with work space qA..qD for the coarse filters. */
   function planes(w, rows) {
-    var n = w * rows, m = ((w + 1) >> 1) * ((rows + 1) >> 1);
+    var n = w * rows, hw = (w + 1) >> 1, hr = (rows + 1) >> 1, m = hw * hr, q = ((hw + 1) >> 1) * ((hr + 1) >> 1);
     return {
       Y: new Float32Array(n), U: new Float32Array(n), V: new Float32Array(n), L: new Float32Array(n),
       hY: new Float32Array(m), hU: new Float32Array(m), hV: new Float32Array(m),
-      tU: new Float32Array(m), tV: new Float32Array(m), fU: new Float32Array(m), fV: new Float32Array(m)
+      tU: new Float32Array(m), tV: new Float32Array(m), fU: new Float32Array(m), fV: new Float32Array(m),
+      qY: new Float32Array(q), qU: new Float32Array(q), qV: new Float32Array(q),
+      qA: new Float32Array(q), qB: new Float32Array(q), qC: new Float32Array(q), qD: new Float32Array(q)
     };
+  }
+
+  /** Half size of plane src (w x n) into dst: the mean of each 2x2. */
+  function halvePlane(src, w, n, dst) {
+    var hw = (w + 1) >> 1, hn = (n + 1) >> 1;
+    for (var hy = 0; hy < hn; hy++) {
+      var ra = 2 * hy * w, rb = Math.min(n - 1, 2 * hy + 1) * w;
+      for (var hx = 0, j = hy * hw; hx < hw; hx++, j++) {
+        var xa = 2 * hx, xb = Math.min(w - 1, xa + 1);
+        dst[j] = (src[ra + xa] + src[ra + xb] + src[rb + xa] + src[rb + xb]) * 0.25;
+      }
+    }
+  }
+
+  /** Adds to rows r0..r1-1 of dst (w wide, n rows) the half-size plane d scaled up by linear interpolation
+   *  (the same sampling as the chroma in develop). */
+  function addScaledUp(dst, d, w, n, r0, r1) {
+    var hw = (w + 1) >> 1, hn = (n + 1) >> 1;
+    for (var y = r0; y < r1; y++) {
+      var fy = Math.min(hn - 1, Math.max(0, (y - 0.5) / 2)), y0 = fy | 0, wy = fy - y0;
+      var ra = y0 * hw, rb = Math.min(hn - 1, y0 + 1) * hw, o = y * w;
+      var p = d[ra], q = d[rb];   // x = 0 (fx clamps to 0)
+      dst[o] += p + (q - p) * wy;
+      for (var x = 1; x < w; x++) {
+        var fx = (x - 0.5) * 0.5, x0 = fx | 0, x1 = x0 + 1 < hw ? x0 + 1 : hw - 1, wx = fx - x0;
+        if (x0 >= hw - 1) { x0 = x1 = hw - 1; wx = 0; }
+        var a = d[ra + x0] + (d[ra + x1] - d[ra + x0]) * wx, b = d[rb + x0] + (d[rb + x1] - d[rb + x0]) * wx;
+        dst[o + x] += a + (b - a) * wy;
+      }
+    }
   }
 
   /** Half-size planes of the first n rows: the mean of each 2x2. */
@@ -656,7 +694,7 @@
   }
 
   /** Smooths rows r0..r1-1 of the n rows in P: luma into L, chroma at half size into fU, fV.
-   *  Both filters are bilateral and separable (a pass along rows, then one along columns). */
+   *  All filters are bilateral and separable (a pass along rows, then one along columns). */
   function denoise(P, w, n, r0, r1, noise) {
     halve(P, w, n);   // U and V are free after this; U holds the luma between passes
     var sy = Math.max(0.05, noise.y * NR_LUMA), inv = 64 / (sy * sy);
@@ -667,6 +705,53 @@
     var invC = 64 / (2 * sc * sc), invL = 64 / (sl * sl);
     smoothChroma(P.hY, P.hU, P.hV, P.tU, P.tV, hw, hn, 1, invC, invL);
     smoothChroma(P.hY, P.tU, P.tV, P.fU, P.fV, hw, hn, hw, invC, invL);
+
+    // coarse levels: each filter's change at the next size down is added back scaled up
+    var qw = (hw + 1) >> 1, qn = (hn + 1) >> 1, qm = qw * qn, i;
+    var sh = Math.max(0.05, noise.hy * NR_LUMA), invH = 64 / (sh * sh);
+    halvePlane(P.hY, hw, hn, P.qY);
+    // chroma at quarter size, on the filtered half-size chroma
+    halvePlane(P.fU, hw, hn, P.qU);
+    halvePlane(P.fV, hw, hn, P.qV);
+    smoothChroma(P.qY, P.qU, P.qV, P.qA, P.qB, qw, qn, 1, invC, invL);
+    smoothChroma(P.qY, P.qA, P.qB, P.qC, P.qD, qw, qn, qw, invC, invL);
+    for (i = 0; i < qm; i++) { P.qC[i] -= P.qU[i]; P.qD[i] -= P.qV[i]; }
+    addScaledUp(P.fU, P.qC, hw, hn, 0, hn);
+    addScaledUp(P.fV, P.qD, hw, hn, 0, hn);
+    // luma at quarter and half size, on the unfiltered luma; both changes meet at half size (tU), then go to L
+    smoothPlane(P.qY, P.qA, qw, qn, 1, invH);
+    smoothPlane(P.qA, P.qB, qw, qn, qw, invH);
+    for (i = 0; i < qm; i++) P.qB[i] -= P.qY[i];
+    smoothPlane(P.hY, P.tV, hw, hn, 1, invH);
+    smoothPlane(P.tV, P.tU, hw, hn, hw, invH);
+    for (i = 0; i < hw * hn; i++) P.tU[i] -= P.hY[i];
+    addScaledUp(P.tU, P.qB, hw, hn, 0, hn);
+    addScaledUp(P.L, P.tU, w, n, r0, r1);
+  }
+
+  /** One pass of the coarse luma filter (radius NR_COARSE_R) over src (w x n) into dst, along rows (step 1) or
+   *  columns (step w). */
+  function smoothPlane(src, dst, w, n, step, inv) {
+    var S = NR_COARSE_SPACE, r = NR_COARSE_R, len = step === 1 ? w : n, s0 = S[0], s1 = S[1], s2 = S[2], s3 = S[3];
+    var s2x = 2 * step, s3x = 3 * step;
+    for (var y = 0; y < n; y++) {
+      for (var x = 0, i = y * w; x < w; x++, i++) {
+        var pos = step === 1 ? x : y, c = src[i];
+        if (pos >= 3 && pos < len - 3) {   // the usual case written out (radius 3)
+          var a = src[i - s3x], b = src[i - s2x], e = src[i - step], f = src[i + step], g = src[i + s2x], k = src[i + s3x];
+          var wa = s0 * rangeWeight(a - c, inv), wb = s1 * rangeWeight(b - c, inv), we = s2 * rangeWeight(e - c, inv);
+          var wf = s2 * rangeWeight(f - c, inv), wg = s1 * rangeWeight(g - c, inv), wk = s0 * rangeWeight(k - c, inv);
+          dst[i] = (s3 * c + wa * a + wb * b + we * e + wf * f + wg * g + wk * k) / (s3 + wa + wb + we + wf + wg + wk);
+          continue;
+        }
+        var t0 = pos < r ? -pos : -r, t1 = pos + r >= len ? len - 1 - pos : r, sum = 0, ws = 0;
+        for (var t = t0; t <= t1; t++) {
+          var v = src[i + t * step], wt = S[t + r] * rangeWeight(v - c, inv);
+          sum += wt * v; ws += wt;
+        }
+        dst[i] = sum / ws;
+      }
+    }
   }
 
   /** One pass of the luma filter over rows r0..r1-1 of src (w x n) into dst, along rows (step 1) or columns
