@@ -38,8 +38,11 @@
   <aside class="panel">
     <div class="strength">
       <label for="strength">강도</label>
-      <input id="strength" type="range" min="0" max="100" step="5" value="100">
+      <input id="strength" type="range" min="0" max="200" step="5" value="100" list="strengthMarks"
+        title="0~200%. Lightroom 프로필은 200%까지, 카메라 앱 필름은 100%까지 적용됩니다">
+      <datalist id="strengthMarks"><option value="0"></option><option value="100"></option><option value="200"></option></datalist>
       <output id="strengthOut" for="strength">100%</output>
+      <p id="strengthNote" class="strength-note" hidden>카메라 앱 필름(FILM_)은 100%까지만 적용됩니다.</p>
     </div>
     <div id="brands" class="chips" role="tablist"></div>
     <input id="search" class="search" type="search" placeholder="필름 이름 검색" autocomplete="off">

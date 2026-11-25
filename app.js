@@ -78,9 +78,10 @@
   }
 
   // ---------------------------------------------------------------- Lightroom looks (3D RGB table)
-  // Looks from LR/*.xmp (lr.js): a d x d x d table in ProPhoto RGB with gamma 1.8, applied as Camera Raw does:
-  // the sRGB photo is moved into the table's space, looked up with tetrahedral interpolation,
-  // blended with its input by the strength (Camera Raw's Amount), clipped and moved back to sRGB.
+  // Looks from LR/*.xmp (lr.js): a d x d x d table in ProPhoto RGB with gamma 1.8, applied as the former WEB look
+  // preview page did: the table is rounded to 8 bits, the sRGB photo is moved into the table's space
+  // (a plain 1/1.8 power, no toe), looked up with trilinear interpolation, blended with its input by the strength
+  // (Camera Raw's Amount), clipped and moved back to sRGB.
 
   function mul3(a, b) {
     var o = [];
@@ -101,14 +102,6 @@
   var PRO_XYZ = [0.7976749, 0.1351917, 0.0313534, 0.2880402, 0.7118741, 0.0000857, 0, 0, 0.8252100];
   var TO_PRO = mul3(inv3(PRO_XYZ), SRGB_XYZ), TO_SRGB = mul3(inv3(SRGB_XYZ), PRO_XYZ);
 
-  /** ProPhoto gamma 1.8 encoding with Camera Raw's toe: a cubic from slope 32 at 0 into the power curve. */
-  function gamma18(x) {
-    var x1 = 8.2118790552e-4, y1 = 0.019310851, s0 = 32, s1 = 13.064306598;
-    if (x > x1) return Math.pow(x, 1 / 1.8);
-    var b = x / x1, c = 1 - b;
-    return s0 * x1 * b * c * c + (y1 * (2 - b + c) - s1 * x1 * c) * b * b;
-  }
-
   var LUT_N = 65536;   // 1D lookups are indexed by value * LUT_N, rounded
   var lin8 = null, toGamma, fromGamma, toSrgb8;
 
@@ -125,29 +118,24 @@
     toSrgb8 = new Uint8Array(LUT_N + 1);
     for (i = 0; i <= LUT_N; i++) {
       var x = i / LUT_N;
-      toGamma[i] = gamma18(x);
+      toGamma[i] = Math.pow(x, 1 / 1.8);
+      fromGamma[i] = Math.pow(x, 1.8);
       toSrgb8[i] = Math.round(255 * (x <= 0.0031308 ? 12.92 * x : 1.055 * Math.pow(x, 1 / 2.4) - 0.055));
-    }
-    // fromGamma inverts gamma18; below the toe it is found by bisection
-    var y1 = gamma18(8.2118790552e-4);
-    for (i = 0; i <= LUT_N; i++) {
-      var y = i / LUT_N;
-      if (y > y1) { fromGamma[i] = Math.pow(y, 1.8); continue; }
-      var lo = 0, hi = 8.2118790552e-4;
-      for (var k = 0; k < 40; k++) { var mid = (lo + hi) / 2; if (gamma18(mid) < y) lo = mid; else hi = mid; }
-      fromGamma[i] = (lo + hi) / 2;
     }
   }
 
   var luts = new Map();
 
-  /** The film's table as 0..1 floats: entry ((r * d + g) * d + b) * 3 + channel. */
+  /** The film's table rounded to 8 bits, as 0..1 floats: entry ((r * d + g) * d + b) * 3 + channel. */
   function lutOf(film) {
     var t = luts.get(film);
     if (!t) {
       var bin = atob(film.t);
       t = new Float32Array(bin.length / 2);
-      for (var i = 0; i < t.length; i++) t[i] = (bin.charCodeAt(2 * i) | (bin.charCodeAt(2 * i + 1) << 8)) / 65535;
+      for (var i = 0; i < t.length; i++) {
+        var v = bin.charCodeAt(2 * i) | (bin.charCodeAt(2 * i + 1) << 8);
+        t[i] = Math.floor((v * 255 + 32767) / 65535) / 255;
+      }
       luts.set(film, t);
     }
     return t;
@@ -158,7 +146,7 @@
   /** src and dst are RGBA byte arrays (may be the same one). */
   function applyLut(src, dst, film, strength) {
     lutCurves();
-    var a = Math.max(0, Math.min(100, strength)) / 100;
+    var a = strengthOf(film, strength) / 100;
     var T = lutOf(film), d = film.d, n1 = d - 1, sr = d * d * 3, sg = d * 3;
     var M = TO_PRO, N = TO_SRGB, G = toGamma, F = fromGamma, S = toSrgb8, L = lin8;
     var out = [0, 0, 0];
@@ -167,23 +155,16 @@
       var r = G[(clamp01(M[0] * lr + M[1] * lg + M[2] * lb) * LUT_N + 0.5) | 0];
       var g = G[(clamp01(M[3] * lr + M[4] * lg + M[5] * lb) * LUT_N + 0.5) | 0];
       var b = G[(clamp01(M[6] * lr + M[7] * lg + M[8] * lb) * LUT_N + 0.5) | 0];
-      // tetrahedral interpolation between the 8 grid points around (r, g, b)
+      // trilinear interpolation between the 8 grid points around (r, g, b)
       var x = r * n1, y = g * n1, z = b * n1;
       var i = x < n1 ? x | 0 : n1 - 1, j = y < n1 ? y | 0 : n1 - 1, k = z < n1 ? z | 0 : n1 - 1;
-      var fx = x - i, fy = y - j, fz = z - k;
-      var c0 = i * sr + j * sg + k * 3, c1, c2, w0, w1, w2;
-      // walk from the corner c0 to the far corner c0 + sr + sg + 3 along the axes in order of their fractions
-      if (fx >= fy) {
-        if (fy >= fz) { c1 = c0 + sr; c2 = c1 + sg; w0 = fx; w1 = fy; w2 = fz; }
-        else if (fx >= fz) { c1 = c0 + sr; c2 = c1 + 3; w0 = fx; w1 = fz; w2 = fy; }
-        else { c1 = c0 + 3; c2 = c1 + sr; w0 = fz; w1 = fx; w2 = fy; }
-      } else if (fz > fy) { c1 = c0 + 3; c2 = c1 + sg; w0 = fz; w1 = fy; w2 = fx; }
-      else if (fz > fx) { c1 = c0 + sg; c2 = c1 + 3; w0 = fy; w1 = fz; w2 = fx; }
-      else { c1 = c0 + sg; c2 = c1 + sr; w0 = fy; w1 = fx; w2 = fz; }
-      var c3 = c0 + sr + sg + 3;
+      var fx = x - i, fy = y - j, fz = z - k, ex = 1 - fx, ey = 1 - fy, ez = 1 - fz;
+      var w000 = ex * ey * ez, w001 = ex * ey * fz, w010 = ex * fy * ez, w011 = ex * fy * fz;
+      var w100 = fx * ey * ez, w101 = fx * ey * fz, w110 = fx * fy * ez, w111 = fx * fy * fz;
+      var c000 = i * sr + j * sg + k * 3, c010 = c000 + sg, c100 = c000 + sr, c110 = c100 + sg;
       for (var ch = 0; ch < 3; ch++) {
-        var v0 = T[c0 + ch], v1 = T[c1 + ch], v2 = T[c2 + ch];
-        out[ch] = v0 + w0 * (v1 - v0) + w1 * (v2 - v1) + w2 * (T[c3 + ch] - v2);
+        out[ch] = w000 * T[c000 + ch] + w001 * T[c000 + 3 + ch] + w010 * T[c010 + ch] + w011 * T[c010 + 3 + ch] +
+          w100 * T[c100 + ch] + w101 * T[c100 + 3 + ch] + w110 * T[c110 + ch] + w111 * T[c110 + 3 + ch];
       }
       // strength blends in the table's space; the result is clipped to it, then decoded
       r = F[(clamp01(r + a * (out[0] - r)) * LUT_N + 0.5) | 0];
@@ -194,6 +175,18 @@
       dst[p + 2] = S[(clamp01(N[6] * r + N[7] * g + N[8] * b) * LUT_N + 0.5) | 0];
       dst[p + 3] = 255;
     }
+  }
+
+  /** The strength (percent) a film really gets: Lightroom tables go up to 200% (Camera Raw's Amount allows 0..2),
+   *  camera-app films stop at 100% like the app's Strength. */
+  function strengthOf(film, strength) {
+    return Math.max(0, Math.min(film && film.t ? 200 : 100, strength));
+  }
+
+  /** " 60%" when a film is not at full strength, for names and captions. */
+  function strengthTag(film, strength) {
+    var s = strengthOf(film, strength);
+    return s === 100 ? '' : ' ' + s + '%';
   }
 
   /** Applies any film: the FilmLook curve and matrix, or a Lightroom table. */
@@ -290,7 +283,8 @@
     if (state.comparing || !state.film) c.textContent = '원본';
     else {
       var n = state.picked.length, k = state.picked.indexOf(state.film);
-      c.textContent = label(state.film) + (state.strength < 100 ? ' · ' + state.strength + '%' : '') +
+      var s = strengthTag(state.film, state.strength);
+      c.textContent = label(state.film) + (s ? ' ·' + s : '') +
         (n > 1 && k >= 0 ? ' · ' + (k + 1) + '/' + n : '');
     }
   }
@@ -448,6 +442,13 @@
     save.textContent = many ? '저장 (' + n + '장)' : '저장';
     $('pickInfo').textContent = many ? n + '장 선택됨' : '';
     $('clearPick').hidden = !many;
+    strengthNote();
+  }
+
+  /** Above 100%, says that camera-app films (shown or picked) stay at 100%. */
+  function strengthNote() {
+    var films = state.picked.concat(state.film ? [state.film] : []);
+    $('strengthNote').hidden = !(state.strength > 100 && films.some(function (f) { return !f.t; }));
   }
 
   /** Arrow keys: with several films picked, step through the picked ones; otherwise move through the list. */
@@ -578,7 +579,7 @@
 
   /** "photo_Kodak Portra 400 60%.jpg" */
   function outName(base, film, strength) {
-    return safe(base + '_' + label(film) + (strength < 100 ? ' ' + strength + '%' : '')) + '.jpg';
+    return safe(base + '_' + label(film) + strengthTag(film, strength)) + '.jpg';
   }
 
   /** Puts img at full size through each film in turn; each(film, jpegBlob) gets the result (null if encoding failed). */
@@ -725,8 +726,10 @@
 
     saving = true;
     cancelled = false;
+    // with several films the strength in the name is the highest one any of them really gets
+    var top = Math.max.apply(null, films.map(function (f) { return strengthOf(f, strength); }));
     var zipBase = safe((files[0].top || '사진') + '_' + (films.length === 1 ? label(films[0]) : '필름 ' + films.length + '종') +
-      (strength < 100 ? ' ' + strength + '%' : ''));
+      (top === 100 ? '' : ' ' + top + '%'));
     var zip = new Zip(), zips = 0, written = 0, failed = [], previews = [], used = {};
     function flush(last) {
       if (!zip.entries.length) return;
@@ -811,6 +814,7 @@
   $('strength').addEventListener('input', function (e) {
     state.strength = +e.target.value;
     $('strengthOut').textContent = state.strength + '%';
+    strengthNote();
     render();
   });
 

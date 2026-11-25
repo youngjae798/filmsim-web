@@ -4,6 +4,13 @@ FilmSim 카메라 앱의 필름 색감(238종)과 Lightroom 프로필(32종)을 
 사진 한 장을 미리보며 저장하거나, 폴더 안 사진 전체를 ZIP으로 받을 수 있습니다.
 사용법과 파일 설명은 `README.md`에 있습니다. 이 파일에는 코드를 고칠 때 지켜야 할 것만 적습니다.
 
+## 사용자가 정한 것 (되돌리지 않음)
+
+- Lightroom 프로필은 8비트 표 · 순수 감마 1.8 · 삼선형 보간으로 입힙니다(예전 WEB 룩 미리보기 페이지와 같은 방식). 사면체 보간이나 Camera Raw식 직선 구간으로 되돌리지 않습니다.
+- 강도는 0~200%입니다. Lightroom 프로필만 100%를 넘고, 카메라 앱 필름은 100%에서 멈춥니다.
+- Sony RAW는 카메라의 크리에이티브 스타일과 상관없이 언제나 표준 스타일로 현상합니다.
+- **저장**은 필름마다 JPEG를 따로 내려받습니다(ZIP 아님). **폴더 일괄 저장**만 ZIP입니다.
+
 ## 실행
 
 - 빌드, 서버, 패키지 설치가 없습니다. `FilmSim_Web.html`을 브라우저로 직접 엽니다(`file://`).
@@ -16,7 +23,7 @@ FilmSim 카메라 앱의 필름 색감(238종)과 Lightroom 프로필(32종)을 
 
 - `app.js`: 화면 동작 전부(IIFE 하나). 구역은 `// ----` 주석으로 나뉩니다:
   look maths, Lightroom looks, images, preview, film list, open / save, folder to ZIP, wiring.
-- `raw.js`: RAW 현상(IIFE 하나, `window.CameraRaw`). Sony ARW와 Panasonic 비압축 `.raw`를 읽습니다. 아래 "RAW 현상" 참고.
+- `raw.js`: RAW 현상(IIFE 하나, `window.CameraRaw`). 아래 "RAW 현상" 참고.
 - `FilmSim_Web.html`, `style.css`: 페이지와 꾸밈.
 
 생성 파일(**손으로 고치지 않습니다**):
@@ -27,13 +34,13 @@ FilmSim 카메라 앱의 필름 색감(238종)과 Lightroom 프로필(32종)을 
   필드는 `n` 이름(앞에 붙은 브랜드 이름은 뺌), `b` 브랜드(`LR_<폴더 이름>`), `k` 빈 값, `d` 표 한 변 크기,
   `t` 3D 표(base64, u16 × d³ × RGB, 빨강이 가장 느리게 바뀜, 0..65535 = ProPhoto RGB 감마 1.8)입니다.
 
-변환 도구의 입력(페이지는 읽지 않음)과 도구:
+변환 도구와 그 입력(페이지는 읽지 않음):
 
 - `assets/`: 카메라 앱(`sonyalpha-film/app/assets`)에서 복사한 필름 데이터.
 - `LR/`: Lightroom Look 프로필(.xmp, Camera Raw RGBTable). 브랜드는 폴더 이름이고, 출처와 목록은 `LR/README.md`에 있습니다.
-- `tools/`: `films.js`용(`make-films.html`, `WebExport.java`)과 `lr.js`용(`make-lr.html`, `LrExport.java`) 변환 도구.
+- `tools/`: `films.js`용(`make-films.html`, `WebExport.java`)과 `lr.js`용(`make-lr.html`, `LrExport.java`).
   **브라우저판과 Java판은 바이트 단위로 똑같은 결과를 내야 합니다.** 한쪽을 고치면 다른 쪽도 고칩니다.
-  Java판은 Java 11 이상이 필요합니다(이 PC의 기본 `java`는 1.8이고, JDK 11은 `C:\Program Files\Microsoft\jdk-11.0.16.101-hotspot`에 있습니다).
+  Java판은 Java 11 이상이 필요합니다(이 PC의 기본 `java`는 1.8, JDK 11은 `C:\Program Files\Microsoft\jdk-11.0.16.101-hotspot`).
 
 ## Lightroom 프로필 더하기
 
@@ -44,7 +51,7 @@ FilmSim 카메라 앱의 필름 색감(238종)과 Lightroom 프로필(32종)을 
 ## 브랜드 이름과 순서
 
 - 화면의 브랜드 칩은 `b` 값 그대로입니다. Lightroom 프로필은 `LR_`, 카메라 앱 필름은 `FILM_`로 시작해서 같은 브랜드끼리도 섞이지 않습니다.
-  이 접두사는 변환 도구가 붙입니다(`films.js`, `lr.js`를 손으로 고치지 않음).
+  이 접두사는 변환 도구가 붙입니다.
 - 칩 순서는 `app.js`의 `BRAND_ORDER`입니다. 목록에 없는 브랜드는 맨 뒤에 데이터 순서로 붙으니, `LR`에 브랜드 폴더를 더하면 여기에도 넣습니다.
   칩은 `_` 앞부분(`brandGroup()`)이 바뀔 때마다 `.chip-break`로 줄을 나눕니다(전체 / LR_ / FILM_).
 - 한 브랜드 안의 필름 순서는 데이터 순서입니다. `lr.js`는 두 변환 도구의 `BRAND_ORDER`(브랜드)와
@@ -53,11 +60,21 @@ FilmSim 카메라 앱의 필름 색감(238종)과 Lightroom 프로필(32종)을 
 ## 색 계산
 
 - 필름 적용은 `paint()` 하나로 합니다. `t`가 있는 필름(Lightroom)은 `applyLut`, 나머지는 `tables`/`apply`로 갑니다.
-- **`tables`, `apply`는 카메라 앱 `FilmLook.java`를 그대로 옮긴 것이고, Java 결과와 비트 단위로 같게 맞춰 두었습니다.**
+- **카메라 앱 필름: `tables`, `apply`는 카메라 앱 `FilmLook.java`를 그대로 옮긴 것이고, Java 결과와 비트 단위로 같습니다.**
   반올림, 시프트(`>> 14`), 정수 테이블 방식을 바꾸지 마세요. 속도 개선도 결과가 1비트라도 달라지면 안 됩니다.
-- `applyLut`은 비트 단위로 맞출 기준이 없습니다. 대신 `Math.pow`로 정확히 계산한 값과 최대 1단계 차이,
-  강도 0%에서 모든 색이 원본 그대로가 되도록 맞춰 두었습니다. 1D 표(`lutCurves`)나 보간을 바꾸면 이 두 가지를 다시 확인합니다.
-  흑백 프로필(ACROS)을 입히면 컬러 패치가 회색이 나와야 합니다(표 축 순서 확인용).
+- Lightroom 프로필(`applyLut`):
+  1. `lutOf()`가 u16 표를 8비트로 줄입니다: `floor((v × 255 + 32767) / 65535) / 255`.
+  2. sRGB → 선형 → ProPhoto(행렬 `TO_PRO`) → `[0, 1]`로 자르고 `x^(1/1.8)`(아래쪽 직선 구간 없음).
+  3. 삼선형 보간으로 표를 찾고, 강도만큼 입력과 섞어(감마 1.8 공간) `[0, 1]`로 자릅니다.
+  4. `x^1.8` → sRGB(행렬 `TO_SRGB`) → 자르고 sRGB 인코딩. 거듭제곱과 sRGB 인코딩은 `lutCurves()`의 65536칸 1D 표로 합니다.
+  - 비트 단위로 맞출 기준은 없습니다. 같은 방법을 `Math.pow`로 정확히 계산한 값과 최대 1단계 차이,
+    강도 0%에서 모든 색이 원본 그대로가 되도록 맞춰 두었습니다(0~200% 확인). 1D 표나 보간을 바꾸면 이 두 가지를 다시 확인합니다.
+  - 흑백 프로필(ACROS)을 입히면 컬러 패치가 회색(채널 차이 ±2 정도)이 나와야 합니다(표 축 순서 확인용).
+    아주 진한 빨강은 원래 표 때문에 47 정도 차이가 납니다.
+- 강도: 슬라이더는 0~200%이고, 실제로 입히는 강도는 `strengthOf()`가 정합니다(Lightroom 200%, 카메라 앱 필름 100%까지).
+  `tables`도 자체로 100%에서 자르므로 카메라 앱 결과는 바뀌지 않습니다.
+  캡션과 파일 이름에는 `strengthTag()`로 실제 강도를 적습니다. 100%를 넘기고 카메라 앱 필름이 보이거나 골라져 있으면 `#strengthNote`가 나옵니다.
+  썸네일은 언제나 100%로 그립니다.
 
 ## RAW 현상 (`raw.js`)
 
@@ -76,7 +93,6 @@ FilmSim 카메라 앱의 필름 색감(238종)과 Lightroom 프로필(32종)을 
   - 보통은 카메라 미리보기 JPEG의 밝기 분포에 맞춥니다(`toneTable()`). 미리보기가 없으면(Panasonic `.raw`) sRGB로만 바꿉니다.
   - Sony 파일의 크리에이티브 스타일이 Standard(Creative Look 기종은 `ST`)가 아니거나 대비가 0이 아니면 고정 커브
     `STANDARD_TONE`을 씁니다(`curveTable()`). 미리보기가 그 스타일(예: 흑백, 대비 +2)로 되어 있어 맞추면 안 되기 때문입니다.
-    **사용자 요청: 카메라 설정과 상관없이 언제나 표준 스타일로 현상합니다.**
     스타일은 `creativeStyle()`이 MakerNote 0xb020(이름)과 0x2004(대비)에서 읽고, 태그가 없으면 미리보기에 맞춥니다.
 - 실제 파일로 확인한 범위(시험 파일은 저장소에 넣지 않습니다):
   - ILCE-7M4(α7 IV): 비압축, 무손실 L, 손실 압축. 카메라 미리보기와 채널 평균 0.4 이내, 픽셀 평균 차이 약 4/255.
@@ -92,17 +108,18 @@ FilmSim 카메라 앱의 필름 색감(238종)과 Lightroom 프로필(32종)을 
 ## 화면 상태
 
 - 필름 선택은 `state.picked`(저장할 필름들, 고른 순서)와 `state.film`(미리보기에 보이는 필름)으로 나뉩니다.
-  선택을 바꾼 뒤에는 `refresh()`로 썸네일 표시와 저장 버튼을 맞추고, 미리보기는 `show()`/`render()`로 갱신합니다.
+  선택을 바꾼 뒤에는 `refresh()`로 썸네일 표시, 저장 버튼, 강도 안내를 맞추고, 미리보기는 `show()`/`render()`로 갱신합니다.
 - `state.image`는 `<img>`(JPG, PNG) 또는 `<canvas>`(현상한 RAW)입니다. 둘 다 `drawImage`로 그리고, 크기는 `sizeOf()`로 읽습니다.
   다 쓴 사진은 `release()`로 비웁니다(원본 크기 사진은 장당 수백 MB를 쓰므로 바로 비워야 합니다).
-- RAW(ARW, Panasonic RAW)는 `loadRaw()`가 엽니다(`open()`과 `batch()`가 같이 씀). 현상에 실패하면 파일 속 미리보기 JPEG를 돌려주고 `preview: true`로 알립니다.
+- RAW는 `loadRaw()`가 엽니다(`open()`과 `batch()`가 같이 씀). 현상에 실패하면 파일 속 미리보기 JPEG를 돌려주고 `preview: true`로 알립니다.
 
 ## 저장
 
 - 사진 한 장을 필름마다 원본 크기 JPEG(품질 0.92)로 만드는 일은 `eachFilm()`이 합니다. 파일 이름은 `outName()`이 정합니다.
-- **저장**(`save()`)은 필름마다 JPEG를 따로 내려받습니다(사이에 400ms 간격). 여기에 ZIP을 쓰는 방식은 사용자가 원하지 않아 되돌렸습니다.
-- **폴더 일괄 저장**(`batch()`)은 사용자가 요청해서 ZIP으로 받습니다. 폴더 구조를 ZIP 안에 그대로 두고, 겹치는 이름에는 ` (2)`를 붙입니다.
+- **저장**(`save()`): 필름마다 JPEG를 따로 내려받습니다(사이에 400ms 간격).
+- **폴더 일괄 저장**(`batch()`): ZIP으로 받습니다. 폴더 구조를 ZIP 안에 그대로 두고, 겹치는 이름에는 ` (2)`를 붙입니다.
   ZIP은 `Zip`이 직접 만들고(무압축, UTF-8 이름, CRC32), `ZIP_LIMIT`(2GB)을 넘으면 다음 ZIP으로 나눕니다. ZIP64는 쓰지 않습니다.
+  ZIP 이름의 강도는 고른 필름들이 실제로 받는 강도 중 가장 높은 값입니다.
 - 진행 표시는 `busyOn()`/`busyOff()`, 취소는 `cancelled` 플래그, 겹쳐 실행 막기는 `saving` 플래그입니다.
 
 ## 고칠 때 주의할 점
@@ -117,6 +134,8 @@ FilmSim 카메라 앱의 필름 색감(238종)과 Lightroom 프로필(32종)을 
 자동 테스트는 없습니다. 고친 뒤 최소한 다음을 확인합니다.
 
 - `node --check app.js`, `node --check raw.js`로 문법 확인(`--check`는 파일 하나만 봅니다).
+- 계산만 볼 때는 node에서 `app.js`의 해당 구역을 잘라(예: `function mul3`부터 `/** Applies any film` 앞까지) `new Function`으로 꺼내고,
+  `lr.js`는 `window`를 빈 객체로, `atob`은 `Buffer`로 채운 뒤 `eval`합니다.
 - 화면 동작은 헤드리스 Chrome으로 확인합니다. 확인용 HTML을 프로젝트 밖(scratchpad)에 만들어 `FilmSim_Web.html`을 `<iframe>`으로 띄우고,
   iframe의 `HTMLAnchorElement.prototype.click`(다운로드 이름과 blob 주소 기록)과 `alert`를 바꾼 뒤 결과를 `<pre>`에 적습니다.
   ```
@@ -127,10 +146,12 @@ FilmSim 카메라 앱의 필름 색감(238종)과 Lightroom 프로필(32종)을 
   - RAW 같은 바이너리는 `XMLHttpRequest`에 `overrideMimeType('text/plain; charset=x-user-defined')`로 읽어 `File`로 만듭니다.
   - 받은 ZIP은 blob 주소를 `fetch`해 항목, CRC, JPEG 시작·끝을 검사하고, base64로 꺼내 .NET `ZipFile`로도 풀어 봅니다.
     ZIP 나누기는 `ZIP_LIMIT`을 작게 바꾼 `app.js` 사본으로 확인합니다.
-  - 헤드리스에서는 `requestAnimationFrame`이 드물게 돌아 화면 갱신이 늦게 보일 수 있습니다. 결과는 고정 시간 대신 조건이 맞을 때까지 기다려서 읽습니다
-    (예: 사진 열기는 `#view`의 너비가 커질 때까지, 저장은 `#save`가 켜질 때까지). 썸네일 캔버스도 있으니 "아무 캔버스나 생김"으로 기다리지 않습니다.
-  - 필름 카드를 누르고 나면 `#caption`이 그 필름 이름이 될 때까지 기다립니다. 사진을 연 직후의 첫 클릭이나 연달아 누른 클릭은
-    헤드리스에서 가끔 반영되지 않으니, 안 바뀌면 다시 누릅니다. `.film`은 목록을 다시 그리면 바뀌므로 누를 때마다 새로 찾습니다.
+  - 헤드리스에서는 `requestAnimationFrame`이 드물게 돌거나 아예 멈춰 `render()`가 그려지지 않습니다.
+    iframe이 뜨자마자 `requestAnimationFrame`을 `setTimeout(…, 16)`으로 바꿔 끼우고, 결과는 고정 시간 대신 조건이 맞을 때까지 기다려 읽습니다
+    (사진 열기는 `#view`의 너비가 커지고 픽셀 알파가 255가 될 때까지, 저장은 `#save`가 켜질 때까지, 강도는 `#caption`이 기대한 글자가 될 때까지).
+    썸네일 캔버스도 있으니 "아무 캔버스나 생김"으로 기다리지 않습니다.
+  - 필름 카드를 누르고 나면 `#caption`이 그 필름 이름이 될 때까지 기다립니다. 첫 클릭이나 연달아 누른 클릭은
+    가끔 반영되지 않으니, 안 바뀌면 다시 누릅니다. `.film`은 목록을 다시 그리면 바뀌므로 누를 때마다 새로 찾습니다.
   - 저장하려면 먼저 필름을 골라야 합니다. `.film` 목록의 0번은 "원본"이라 1번 이후를 누릅니다.
   - 원본 크기 RAW로 저장과 폴더 일괄 저장을 한 번에 돌리면 `--virtual-time-budget` 안에 끝나지 않아 결과가 잘립니다. 한 번에 하나씩 확인합니다.
   - 결과 그림은 `canvas.toDataURL()`을 `<pre>`에 적어 파일로 꺼내 눈으로 봅니다.

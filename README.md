@@ -1,7 +1,7 @@
 # FilmSim Web
 
 브라우저에서 사진에 FilmSim 카메라 앱의 필름 색감(238종)과 Lightroom 프로필 색감(32종)을 입혀 보는 페이지입니다.
-서버도, 설치도, 인터넷 연결도 필요 없습니다. 이 `WEB` 폴더를 통째로 다른 PC에 복사한 뒤
+서버도, 설치도, 인터넷 연결도 필요 없습니다. 이 폴더를 통째로 다른 PC에 복사한 뒤
 `FilmSim_Web.html`을 더블클릭하면 됩니다(Windows, Mac 모두). 사진은 컴퓨터 밖으로 나가지 않습니다.
 
 ## 사용법
@@ -12,10 +12,12 @@
 3. 오른쪽 목록에서 필름을 고릅니다. 위쪽 칩으로 브랜드를 거르고, 검색창으로 이름을 찾습니다.
    `LR_`로 시작하는 칩(**LR_Leica**, **LR_Ricoh**, **LR_Fujifilm**, **LR_Kodak**)에는 `LR` 폴더의 Lightroom 프로필이 브랜드별로 있습니다.
    카메라 앱 필름은 `FILM_`로 시작하는 칩(**FILM_Kodak**, **FILM_Fujifilm**, **FILM_Cine** …)에 있어서, 같은 브랜드도 서로 섞이지 않습니다.
-4. **강도**로 효과를 줄입니다. 카메라 앱의 Strength, Lightroom 프로필의 양(Amount)과 같은 방식입니다.
+4. **강도**(0~200%)로 효과를 줄이거나 키웁니다. 카메라 앱의 Strength, Lightroom 프로필의 양(Amount)과 같은 방식입니다.
+   Lightroom 프로필(`LR_`)은 200%까지 세게 할 수 있고, 카메라 앱 필름(`FILM_`)은 100%까지만 적용됩니다
+   (100%를 넘기면 슬라이더 아래에 안내가 나오고, 카메라 앱 필름은 100%로 입혀집니다).
 5. **원본 비교**를 누르고 있거나, 사진을 누르고 있거나, 스페이스바를 누르고 있으면 원본이 보입니다.
 6. **저장**을 누르면 원본 크기 JPEG(품질 92)가 `원본이름_브랜드 필름명.jpg`(예: `DSC0001_FILM_Kodak Portra 400.jpg`, `DSC0001_LR_Kodak Portra 400 B.jpg`)로 저장됩니다.
-   강도가 100%보다 낮으면 이름 끝에 `60%`처럼 강도가 붙습니다.
+   강도가 100%가 아니면 이름 끝에 `60%`, `150%`처럼 그 필름에 실제로 입힌 강도가 붙습니다(카메라 앱 필름은 100%를 넘지 않음).
 7. 필름을 여러 장 고르면 **저장 (N장)** 한 번으로 고른 필름마다 한 장씩, 고른 순서대로 저장됩니다.
    - Ctrl+클릭(Mac은 Cmd+클릭): 필름을 하나씩 더하거나 뺍니다.
    - Shift+클릭: 마지막으로 누른 필름부터 지금 누른 필름까지 한꺼번에 고릅니다.
@@ -60,8 +62,9 @@ Java 결과와 비트 단위로 같은 것을 확인했습니다.
 
 카메라 앱에 있는 그레인, 할레이션, 라이트 릭 같은 효과는 들어 있지 않습니다. 색감(커브와 행렬)만 적용합니다.
 
-Lightroom 프로필은 `.xmp`에 들어 있는 32×32×32 RGB 표(ProPhoto RGB, 감마 1.8)를 Camera Raw와 같은 방식으로 적용합니다.
-사진(sRGB)을 표의 색 공간으로 옮겨 사면체 보간으로 표를 찾고, 강도만큼 원래 색과 섞은 뒤 sRGB로 되돌립니다.
+Lightroom 프로필은 `.xmp`에 들어 있는 32×32×32 RGB 표(ProPhoto RGB, 감마 1.8)를 사진에 적용합니다.
+표를 8비트로 줄여 두고, 사진(sRGB)을 표의 색 공간(순수 1.8 거듭제곱)으로 옮겨 삼선형 보간으로 표를 찾은 뒤,
+강도만큼 원래 색과 섞어 sRGB로 되돌립니다.
 이 프로필은 원래 Sony α7 IV RAW를 Adobe Standard로 현상한 뒤에 쓰도록 만든 것이라,
 이미 현상된 JPG에 입히면 Lightroom에서 RAW에 적용했을 때와 색이 조금 다를 수 있습니다.
 
@@ -93,20 +96,20 @@ Sony 카메라의 `.arw` 파일이나 Panasonic 카메라의 `.raw` 파일을 �
 ## 필름 목록이 바뀌었을 때 films.js 다시 만들기
 
 `assets`의 `films.txt`와 `films/*.bin`을 읽어 모든 필름을 `films.js` 하나로 묶습니다.
-앱 쪽 필름이 바뀌었다면 먼저 `sonyalpha-film/app/assets`를 `WEB/assets`로 다시 복사하세요.
+앱 쪽 필름이 바뀌었다면 먼저 `sonyalpha-film/app/assets`를 이 폴더의 `assets`로 다시 복사하세요.
 아래 두 방법은 똑같은 `films.js`를 만듭니다.
 
 **방법 1: 브라우저 (어느 PC에서나, 설치 필요 없음)**
 
 1. `tools/make-films.html`을 브라우저로 엽니다.
-2. `WEB/assets` 폴더를 고르고 **films.js 저장**을 누릅니다.
-3. 받은 `films.js`로 `WEB/films.js`를 바꿔 넣습니다.
+2. `assets` 폴더를 고르고 **films.js 저장**을 누릅니다.
+3. 받은 `films.js`로 이 폴더의 `films.js`를 바꿔 넣습니다.
 
 **방법 2: Java 11 이상이 있을 때**
 
-- Windows: `tools/make-films.bat` 더블클릭. `WEB/films.js`를 바로 바꿉니다.
+- Windows: `tools/make-films.bat` 더블클릭. `films.js`를 바로 바꿉니다.
   `JAVA_HOME`이 있으면 그 Java를, 없으면 PATH의 `java`를 씁니다.
-- 어느 OS든: `WEB` 폴더에서 `java tools/WebExport.java assets films.js`
+- 어느 OS든: 이 폴더(`FilmSim_Web.html`이 있는 곳)에서 `java tools/WebExport.java assets films.js`
 
 Java 8 이하에서는 동작하지 않습니다(`java -version`으로 확인). 그럴 때는 방법 1을 쓰세요.
 
@@ -117,8 +120,8 @@ Java 8 이하에서는 동작하지 않습니다(`java -version`으로 확인). 
 프로필을 더하려면 `.xmp`를 브랜드 폴더에 넣고 아래 중 하나를 실행합니다. 두 방법은 똑같은 `lr.js`를 만듭니다.
 RGB 표가 들어 있는 Look 프로필(ProPhoto RGB, 감마 1.8)만 읽을 수 있습니다.
 
-- 브라우저: `tools/make-lr.html`을 열고 `WEB/LR` 폴더를 고른 뒤 **lr.js 저장**을 누르고, 받은 파일로 `WEB/lr.js`를 바꿔 넣습니다.
-- Java 11 이상: Windows는 `tools/make-lr.bat` 더블클릭, 어느 OS든 `WEB` 폴더에서 `java tools/LrExport.java LR lr.js`
+- 브라우저: `tools/make-lr.html`을 열고 `LR` 폴더를 고른 뒤 **lr.js 저장**을 누르고, 받은 파일로 `lr.js`를 바꿔 넣습니다.
+- Java 11 이상: Windows는 `tools/make-lr.bat` 더블클릭, 어느 OS든 이 폴더에서 `java tools/LrExport.java LR lr.js`
 
 ## 출처
 
