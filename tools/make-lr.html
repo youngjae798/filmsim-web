@@ -83,6 +83,45 @@
 
   function u32(b, p) { return (b[p] | b[p + 1] << 8 | b[p + 2] << 16 | b[p + 3] << 24) >>> 0; }
 
+  // The tables wobble from grid point to grid point in places (dark saturated blues most of all), so a smooth gradient
+  // in a photo comes out as bands. Each pass filters every channel along red, then green, then blue with SMOOTH / 16:
+  // it removes wobbles one grid step wide and keeps straight lines and parabolas (the look's own curves).
+  // tools/LrExport.java does the same sums in the same order, so both write the same bytes.
+  var SMOOTH_PASSES = 2;
+  var SMOOTH = [-1, 4, 10, 4, -1];
+
+  /** One filter pass along one axis (0 red, 1 green, 2 blue) of a d x d x d RGB table. */
+  function smooth(v, d, axis) {
+    var o = new Float64Array(v.length);
+    var step = axis === 0 ? d * d * 3 : axis === 1 ? d * 3 : 3;
+    for (var i = 0; i < d * d * d; i++) {
+      var p = axis === 0 ? Math.floor(i / (d * d)) : axis === 1 ? Math.floor(i / d) % d : i % d;
+      for (var c = 0; c < 3; c++) {
+        var q = i * 3 + c, s = 0;
+        for (var k = -2; k <= 2; k++) s += SMOOTH[k + 2] * at(v, q, p, p + k, step, d);
+        o[q] = s / 16;
+      }
+    }
+    return o;
+  }
+
+  /** The value at position x of the line through entry q (at position p); past the ends, the straight line
+   *  through the two end entries, so the end entries keep their values. */
+  function at(v, q, p, x, step, d) {
+    var a, b;
+    if (x < 0) {
+      a = v[q - p * step];
+      b = v[q + (1 - p) * step];
+      return a + x * (b - a);
+    }
+    if (x > d - 1) {
+      a = v[q + (d - 1 - p) * step];
+      b = v[q + (d - 2 - p) * step];
+      return a + (x - d + 1) * (a - b);
+    }
+    return v[q + (x - p) * step];
+  }
+
   // Same output as LrExport.entry().
   async function entry(xmp, brand) {
     var id = /crs:RGBTable="([0-9A-Fa-f]+)"/.exec(xmp);
@@ -108,7 +147,7 @@
     var tail = 16 + n * 6;
     if (u32(raw, tail) !== 2 || u32(raw, tail + 4) !== 2)
       throw new Error('ProPhoto RGB, 감마 1.8 표만 지원합니다 (primaries ' + u32(raw, tail) + ', gamma ' + u32(raw, tail + 4) + ')');
-    var t = '', q = 16;
+    var v = new Float64Array(n * 3), q = 16;
     for (var r = 0; r < d; r++) {
       for (var g = 0; g < d; g++) {
         for (var b = 0; b < d; b++) {
@@ -116,12 +155,19 @@
           for (var c = 0; c < 3; c++) {
             var nominal = Math.floor((idx[c] * 0xFFFF + (d >> 1)) / (d - 1));
             var delta = (raw[q] | raw[q + 1] << 8) << 16 >> 16;
-            var v = (nominal + delta) & 0xFFFF;
-            t += String.fromCharCode(v & 255, v >> 8);
+            v[(q - 16) / 2] = (nominal + delta) & 0xFFFF;
             q += 2;
           }
         }
       }
+    }
+    for (var pass = 0; pass < SMOOTH_PASSES; pass++) {
+      for (var axis = 0; axis < 3; axis++) v = smooth(v, d, axis);
+    }
+    var t = '';
+    for (var i = 0; i < n * 3; i++) {
+      var x = Math.floor(Math.min(65535, Math.max(0, v[i])) + 0.5);
+      t += String.fromCharCode(x & 255, x >> 8);
     }
     return ' {n:' + str(name) + ',b:' + str('LR_' + brand) + ',k:"",d:' + d + ',t:"' + btoa(t) + '"},\n';
   }
@@ -160,7 +206,7 @@
       return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
     });
     var js = '// Made by LrExport from LR/*.xmp (Lightroom look profiles). Fields: name, brand, kind, table size,' +
-             ' table (base64 u16 RGB, ProPhoto gamma 1.8, red slowest)\n';
+             ' table (base64 u16 RGB, ProPhoto gamma 1.8, red slowest, smoothed)\n';
     js += 'window.LR_FILMS = [\n';
     for (var i = 0; i < items.length; i++) {
       say('읽는 중… ' + (i + 1) + ' / ' + items.length);

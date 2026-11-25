@@ -82,6 +82,10 @@ R, G, B를 같은 1024점 톤 커브에 통과시켜 밝기와 대비를 바꾼 
 표를 8비트로 줄여 두고, 사진(sRGB)을 표의 색 공간(순수 1.8 거듭제곱)으로 옮겨 그 색을 둘러싼 표의 꼭짓점 8개를
 삼선형 보간한 뒤, 강도만큼 원래 색과 섞어 sRGB로 되돌립니다.
 
+원본 표는 칸마다 값이 조금씩 들쭉날쭉한 곳이 있습니다(특히 어둡고 진한 파랑). 그대로 쓰면 물이나 하늘처럼
+색이 천천히 바뀌는 곳에 줄무늬가 생기므로, `lr.js`를 만들 때 표를 축마다 살짝 다듬어 칸 단위 요철만 지웁니다.
+그래서 색이 원본 표와 평균 ΔE00 0.4 정도(sRGB 색 기준, 진한 색에서 최대 7 정도) 다릅니다.
+
 이 프로필은 원래 Sony α7 IV RAW를 Adobe Standard로 현상한 뒤에 쓰도록 만든 것이라,
 이미 현상된 JPG에 입히면 Lightroom에서 RAW에 적용했을 때와 색이 조금 다를 수 있습니다.
 
@@ -161,7 +165,7 @@ Java 8 이하에서는 동작하지 않습니다(`java -version`으로 확인). 
 `LR/<브랜드>/*.xmp`를 모두 읽어 `lr.js` 하나로 묶습니다. 브랜드는 `LR_` + 폴더 이름(예: `LR_Leica`)이고, 이름은 프로필 이름에서 앞의 브랜드 이름을 뺀 것입니다.
 목록 순서는 Leica, Ricoh, Fujifilm, Kodak이고 그 밖의 브랜드는 뒤에 이름순으로 붙습니다(브랜드 안에서는 파일 이름순이고, Ricoh는 Negative Film, Positive Film, Vivid가, Fujifilm은 PROVIA, Velvia, REALA ACE가 맨 앞). 바꾸려면 두 도구의 `BRAND_ORDER`(브랜드 순서)와 `FILE_ORDER`(브랜드 안에서 앞에 둘 파일)를 함께 고칩니다.
 프로필을 더하려면 `.xmp`를 브랜드 폴더에 넣고 아래 중 하나를 실행합니다. 두 방법은 똑같은 `lr.js`를 만듭니다.
-RGB 표가 들어 있는 Look 프로필(ProPhoto RGB, 감마 1.8)만 읽을 수 있습니다.
+RGB 표가 들어 있는 Look 프로필(ProPhoto RGB, 감마 1.8)만 읽을 수 있습니다. 두 도구 모두 표를 다듬어서 씁니다(위 "Lightroom 프로필" 참고).
 
 - 브라우저: `tools/make-lr.html`을 열고 `LR` 폴더를 고른 뒤 **lr.js 저장**을 누르고, 받은 파일로 `lr.js`를 바꿔 넣습니다.
 - Java 11 이상: Windows는 `tools/make-lr.bat` 더블클릭, 어느 OS든 이 폴더에서 `java tools/LrExport.java LR lr.js`

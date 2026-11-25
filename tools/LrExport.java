@@ -19,7 +19,8 @@ import java.util.zip.Inflater;
 /**
  * Writes the Lightroom look profiles (LR/<brand>/*.xmp, Camera Raw "Look" presets with an RGBTable)
  * as one lr.js for the web page. Each look keeps its full 3D table as 16-bit values
- * (ProPhoto RGB, gamma 1.8; red slowest, then green, then blue; R, G, B per entry; little-endian, base64).
+ * (ProPhoto RGB, gamma 1.8; red slowest, then green, then blue; R, G, B per entry; little-endian, base64),
+ * smoothed to take out grid-step wobbles (see SMOOTH).
  * tools/make-lr.html writes the same file, byte for byte.
  *
  * Needs Java 11 or newer, no compiling:
@@ -62,7 +63,7 @@ public class LrExport {
         paths.sort((a, b) -> rank(a) != rank(b) ? rank(a) - rank(b)
                 : fileRank(a) != fileRank(b) ? fileRank(a) - fileRank(b) : a.compareTo(b));
         StringBuilder js = new StringBuilder("// Made by LrExport from LR/*.xmp (Lightroom look profiles). Fields: name, brand, kind, table size,"
-                + " table (base64 u16 RGB, ProPhoto gamma 1.8, red slowest)\n");
+                + " table (base64 u16 RGB, ProPhoto gamma 1.8, red slowest, smoothed)\n");
         js.append("window.LR_FILMS = [\n");
         for (String p : paths) {
             String text = new String(Files.readAllBytes(new File(root, p).toPath()), StandardCharsets.UTF_8);
@@ -114,7 +115,7 @@ public class LrExport {
         int tail = 16 + n * 6;
         if (u32(raw, tail) != 2 || u32(raw, tail + 4) != 2)
             throw new IOException("only ProPhoto RGB with gamma 1.8 tables are supported (primaries " + u32(raw, tail) + ", gamma " + u32(raw, tail + 4) + ")");
-        byte[] t = new byte[n * 6];
+        double[] v = new double[n * 3];
         int q = 16;
         for (int r = 0; r < d; r++)
             for (int g = 0; g < d; g++)
@@ -122,13 +123,56 @@ public class LrExport {
                     int[] idx = {r, g, b};
                     for (int c = 0; c < 3; c++) {
                         int nominal = (idx[c] * 0xFFFF + (d >> 1)) / (d - 1);
-                        int v = (nominal + (short) ((raw[q] & 255) | (raw[q + 1] << 8))) & 0xFFFF;
-                        t[q - 16] = (byte) v;
-                        t[q - 15] = (byte) (v >> 8);
+                        v[(q - 16) / 2] = (nominal + (short) ((raw[q] & 255) | (raw[q + 1] << 8))) & 0xFFFF;
                         q += 2;
                     }
                 }
+        for (int pass = 0; pass < SMOOTH_PASSES; pass++)
+            for (int axis = 0; axis < 3; axis++) v = smooth(v, d, axis);
+        byte[] t = new byte[n * 6];
+        for (int i = 0; i < n * 3; i++) {
+            int x = (int) Math.floor(Math.min(65535, Math.max(0, v[i])) + 0.5);
+            t[2 * i] = (byte) x;
+            t[2 * i + 1] = (byte) (x >> 8);
+        }
         return " {n:" + str(name) + ",b:" + str("LR_" + brand) + ",k:\"\",d:" + d + ",t:\"" + Base64.getEncoder().encodeToString(t) + "\"},\n";
+    }
+
+    // The tables wobble from grid point to grid point in places (dark saturated blues most of all), so a smooth gradient
+    // in a photo comes out as bands. Each pass filters every channel along red, then green, then blue with SMOOTH / 16:
+    // it removes wobbles one grid step wide and keeps straight lines and parabolas (the look's own curves).
+    // tools/make-lr.html does the same sums in the same order, so both write the same bytes.
+    static final int SMOOTH_PASSES = 2;
+    static final int[] SMOOTH = {-1, 4, 10, 4, -1};
+
+    /** One filter pass along one axis (0 red, 1 green, 2 blue) of a d x d x d RGB table. */
+    static double[] smooth(double[] v, int d, int axis) {
+        double[] o = new double[v.length];
+        int step = axis == 0 ? d * d * 3 : axis == 1 ? d * 3 : 3;
+        for (int i = 0; i < d * d * d; i++) {
+            int p = axis == 0 ? i / (d * d) : axis == 1 ? i / d % d : i % d;
+            for (int c = 0; c < 3; c++) {
+                int q = i * 3 + c;
+                double s = 0;
+                for (int k = -2; k <= 2; k++) s += SMOOTH[k + 2] * at(v, q, p, p + k, step, d);
+                o[q] = s / 16;
+            }
+        }
+        return o;
+    }
+
+    /** The value at position x of the line through entry q (at position p); past the ends, the straight line
+     *  through the two end entries, so the end entries keep their values. */
+    static double at(double[] v, int q, int p, int x, int step, int d) {
+        if (x < 0) {
+            double a = v[q - p * step], b = v[q + (1 - p) * step];
+            return a + x * (b - a);
+        }
+        if (x > d - 1) {
+            double a = v[q + (d - 1 - p) * step], b = v[q + (d - 2 - p) * step];
+            return a + (x - d + 1) * (a - b);
+        }
+        return v[q + (x - p) * step];
     }
 
     /** Every 5 characters hold 4 bytes as a little-endian base-85 number; a short last group holds one byte less than its length. */
