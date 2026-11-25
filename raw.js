@@ -532,6 +532,14 @@
     return { x: x, y: y, w: cw, h: ch };
   }
 
+  /** For Sony files without DefaultCrop tags: the columns at the right that hold no picture (they come out as
+   *  horizontal streaks), by raw width, as dcraw trims them. Returns the area to keep, or null. */
+  function sonyTrim(w, h, model) {
+    var cut = w === 4288 ? 32 : w === 4928 ? (h < 3280 ? 8 : 0) : w === 5504 ? (h > 3664 ? 8 : 32) :
+      w === 6048 ? (/RX1|A99/.test(model) ? 30 : 24) : w === 7392 ? 30 : w === 8000 ? 32 : 0;
+    return cut ? { x: 0, y: 0, w: w - cut, h: h } : null;
+  }
+
   /** The raw data of a Sony file as {w, h, data, cfa, black, white, wb}, levels in the units of data. */
   function sensor(t, ifd0, raw) {
     var w = t.num(raw[256]), h = t.num(raw[257]), bps = raw[258] ? t.num(raw[258]) : 14;
@@ -557,7 +565,7 @@
     var scale = bits < 14 ? range / 16384 : 1;
     var black = (meta.black || 512) * scale;
     var white = meta.white ? meta.white * scale : range - 1;
-    var crop = defaultCrop(t, raw, w, h);
+    var crop = defaultCrop(t, raw, w, h) || sonyTrim(w, h, ifd0[272] ? t.str(ifd0[272]) : '');
     if (crop) {
       var cut = new Uint16Array(crop.w * crop.h);
       for (var y = 0; y < crop.h; y++) cut.set(data.subarray((y + crop.y) * w + crop.x, (y + crop.y) * w + crop.x + crop.w), y * crop.w);
