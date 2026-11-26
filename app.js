@@ -143,37 +143,124 @@
 
   function clamp01(v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
 
-  /** src and dst are RGBA byte arrays (may be the same one). */
-  function applyLut(src, dst, film, strength) {
+  /** out[o..o+2] = the table at (r, g, b) in its own space, by trilinear interpolation between the 8 grid points around it. */
+  function lookup(T, d, r, g, b, out, o) {
+    var n1 = d - 1, sr = d * d * 3, sg = d * 3;
+    var x = r * n1, y = g * n1, z = b * n1;
+    var i = x < n1 ? x | 0 : n1 - 1, j = y < n1 ? y | 0 : n1 - 1, k = z < n1 ? z | 0 : n1 - 1;
+    var fx = x - i, fy = y - j, fz = z - k, ex = 1 - fx, ey = 1 - fy, ez = 1 - fz;
+    var w000 = ex * ey * ez, w001 = ex * ey * fz, w010 = ex * fy * ez, w011 = ex * fy * fz;
+    var w100 = fx * ey * ez, w101 = fx * ey * fz, w110 = fx * fy * ez, w111 = fx * fy * fz;
+    var c000 = i * sr + j * sg + k * 3, c010 = c000 + sg, c100 = c000 + sr, c110 = c100 + sg;
+    for (var ch = 0; ch < 3; ch++) {
+      out[o + ch] = w000 * T[c000 + ch] + w001 * T[c000 + 3 + ch] + w010 * T[c010 + ch] + w011 * T[c010 + 3 + ch] +
+        w100 * T[c100 + ch] + w101 * T[c100 + 3 + ch] + w110 * T[c110 + ch] + w111 * T[c110 + 3 + ch];
+    }
+  }
+
+  // Noise guard. Some tables fall steeply in places: Ricoh Positive Film, M9 Standard and CLASSIC CHROME drop red and
+  // green by ~5 levels per level of blue just below ProPhoto's top blue, which is where a clear sky in an sRGB photo
+  // sits. A photo's small wobbles (JPEG blocks, noise, 8-bit steps) then come out several times larger as blotches.
+  // So the table is read at an edge-aware smoothed copy of the photo (GUARD_R pixels each way, along rows then
+  // columns, weighted by how close each neighbour is to the pixel), and the table's answer to the pixel's own
+  // difference from that copy is scaled down to at most GUARD_GAIN times that difference. Where the table is not that
+  // steep the answer is the table at the pixel itself, exactly as without the guard; grey tables stay grey.
+  var GUARD_R = 12;       // smoothing reach, pixels
+  var GUARD_SIGMA = 5;    // 8-bit difference (largest channel) at which a neighbour's weight falls to 1/e
+  var GUARD_GAIN = 1;     // largest table response to a pixel's difference from the smoothed copy
+  var GUARD_STRIP = 64;   // rows per pass; GUARD_R more above and below are read
+  var guardW = null;
+
+  /** src and dst are RGBA byte arrays w pixels wide (may be the same one). */
+  function applyLut(src, dst, w, film, strength) {
     lutCurves();
+    if (!guardW) {
+      guardW = new Float64Array(256);
+      for (var i = 0; i < 256; i++) guardW[i] = i > 3 * GUARD_SIGMA ? 0 : Math.exp(-(i / GUARD_SIGMA) * (i / GUARD_SIGMA));
+    }
     var a = strengthOf(film, strength) / 100;
-    var T = lutOf(film), d = film.d, n1 = d - 1, sr = d * d * 3, sg = d * 3;
-    var M = TO_PRO, N = TO_SRGB, G = toGamma, F = fromGamma, S = toSrgb8, L = lin8;
-    var out = [0, 0, 0];
-    for (var p = 0, n = src.length; p < n; p += 4) {
-      var lr = L[src[p]], lg = L[src[p + 1]], lb = L[src[p + 2]];
-      var r = G[(clamp01(M[0] * lr + M[1] * lg + M[2] * lb) * LUT_N + 0.5) | 0];
-      var g = G[(clamp01(M[3] * lr + M[4] * lg + M[5] * lb) * LUT_N + 0.5) | 0];
-      var b = G[(clamp01(M[6] * lr + M[7] * lg + M[8] * lb) * LUT_N + 0.5) | 0];
-      // trilinear interpolation between the 8 grid points around (r, g, b)
-      var x = r * n1, y = g * n1, z = b * n1;
-      var i = x < n1 ? x | 0 : n1 - 1, j = y < n1 ? y | 0 : n1 - 1, k = z < n1 ? z | 0 : n1 - 1;
-      var fx = x - i, fy = y - j, fz = z - k, ex = 1 - fx, ey = 1 - fy, ez = 1 - fz;
-      var w000 = ex * ey * ez, w001 = ex * ey * fz, w010 = ex * fy * ez, w011 = ex * fy * fz;
-      var w100 = fx * ey * ez, w101 = fx * ey * fz, w110 = fx * fy * ez, w111 = fx * fy * fz;
-      var c000 = i * sr + j * sg + k * 3, c010 = c000 + sg, c100 = c000 + sr, c110 = c100 + sg;
-      for (var ch = 0; ch < 3; ch++) {
-        out[ch] = w000 * T[c000 + ch] + w001 * T[c000 + 3 + ch] + w010 * T[c010 + ch] + w011 * T[c010 + 3 + ch] +
-          w100 * T[c100 + ch] + w101 * T[c100 + 3 + ch] + w110 * T[c110 + ch] + w111 * T[c110 + 3 + ch];
+    var T = lutOf(film), d = film.d;
+    var M = TO_PRO, N = TO_SRGB, G = toGamma, F = fromGamma, S = toSrgb8, L = lin8, GW = guardW, R = GUARD_R;
+    var h = src.length / 4 / w, rows = GUARD_STRIP + 2 * R;
+    // the photo's pixels (8-bit, then in the table's space) for this strip and its margins; the 8-bit rows are kept
+    // because dst may be src, so rows above the strip are already overwritten
+    var orig = new Uint8Array(rows * w * 4), prev = new Uint8Array(rows * w * 4), prevTop = 0, prevEnd = 0;
+    var P = new Float64Array(rows * w * 3), H = new Float64Array(rows * w * 3);
+    var out = new Float64Array(6);
+    for (var y0 = 0; y0 < h; y0 += GUARD_STRIP) {
+      var y1 = Math.min(h, y0 + GUARD_STRIP), top = Math.max(0, y0 - R), end = Math.min(h, y1 + R);
+      var t = orig; orig = prev; prev = t;
+      for (var y = top; y < end; y++) {
+        var from = y < prevEnd && y >= prevTop ? prev.subarray((y - prevTop) * w * 4, (y - prevTop + 1) * w * 4)
+          : src.subarray(y * w * 4, (y + 1) * w * 4);
+        orig.set(from, (y - top) * w * 4);
       }
-      // strength blends in the table's space; the result is clipped to it, then decoded
-      r = F[(clamp01(r + a * (out[0] - r)) * LUT_N + 0.5) | 0];
-      g = F[(clamp01(g + a * (out[1] - g)) * LUT_N + 0.5) | 0];
-      b = F[(clamp01(b + a * (out[2] - b)) * LUT_N + 0.5) | 0];
-      dst[p] = S[(clamp01(N[0] * r + N[1] * g + N[2] * b) * LUT_N + 0.5) | 0];
-      dst[p + 1] = S[(clamp01(N[3] * r + N[4] * g + N[5] * b) * LUT_N + 0.5) | 0];
-      dst[p + 2] = S[(clamp01(N[6] * r + N[7] * g + N[8] * b) * LUT_N + 0.5) | 0];
-      dst[p + 3] = 255;
+      prevTop = top; prevEnd = end;
+      for (var p = 0, q = 0, n = (end - top) * w * 4; p < n; p += 4, q += 3) {
+        var lr = L[orig[p]], lg = L[orig[p + 1]], lb = L[orig[p + 2]];
+        P[q] = G[(clamp01(M[0] * lr + M[1] * lg + M[2] * lb) * LUT_N + 0.5) | 0];
+        P[q + 1] = G[(clamp01(M[3] * lr + M[4] * lg + M[5] * lb) * LUT_N + 0.5) | 0];
+        P[q + 2] = G[(clamp01(M[6] * lr + M[7] * lg + M[8] * lb) * LUT_N + 0.5) | 0];
+      }
+      // smoothed copy, along rows (strip and margins) into H
+      for (y = top; y < end; y++) {
+        var row = (y - top) * w;
+        for (var x = 0; x < w; x++) {
+          var c = row + x, c4 = c * 4, sw = 0, s0 = 0, s1 = 0, s2 = 0;
+          var k0 = x < R ? -x : -R, k1 = x + R < w ? R : w - 1 - x;
+          for (var k = k0; k <= k1; k++) {
+            var e = (c + k) * 4, f = (c + k) * 3;
+            var dr = orig[e] - orig[c4], dg = orig[e + 1] - orig[c4 + 1], db = orig[e + 2] - orig[c4 + 2];
+            if (dr < 0) dr = -dr;
+            if (dg < 0) dg = -dg;
+            if (db < 0) db = -db;
+            var wt = GW[dr > dg ? (dr > db ? dr : db) : (dg > db ? dg : db)];
+            sw += wt; s0 += wt * P[f]; s1 += wt * P[f + 1]; s2 += wt * P[f + 2];
+          }
+          H[c * 3] = s0 / sw; H[c * 3 + 1] = s1 / sw; H[c * 3 + 2] = s2 / sw;
+        }
+      }
+      // then along columns for the strip's own rows, and the look
+      for (y = y0; y < y1; y++) {
+        row = (y - top) * w;
+        var j0 = y - top < R ? top - y : -R, j1 = y + R < end ? R : end - 1 - y;
+        for (x = 0; x < w; x++) {
+          c = row + x; c4 = c * 4; sw = 0; s0 = 0; s1 = 0; s2 = 0;
+          for (k = j0; k <= j1; k++) {
+            e = (c + k * w) * 4; f = (c + k * w) * 3;
+            dr = orig[e] - orig[c4]; dg = orig[e + 1] - orig[c4 + 1]; db = orig[e + 2] - orig[c4 + 2];
+            if (dr < 0) dr = -dr;
+            if (dg < 0) dg = -dg;
+            if (db < 0) db = -db;
+            wt = GW[dr > dg ? (dr > db ? dr : db) : (dg > db ? dg : db)];
+            sw += wt; s0 += wt * H[f]; s1 += wt * H[f + 1]; s2 += wt * H[f + 2];
+          }
+          s0 /= sw; s1 /= sw; s2 /= sw;
+          q = c * 3;
+          var r = P[q], g = P[q + 1], b = P[q + 2];
+          lookup(T, d, r, g, b, out, 0);
+          lookup(T, d, s0, s1, s2, out, 3);
+          // the table's answer to the pixel's difference from the smoothed copy, scaled down where it is too large
+          var vr = out[0] - out[3], vg = out[1] - out[4], vb = out[2] - out[5];
+          var ur = r - s0, ug = g - s1, ub = b - s2;
+          var mu = Math.max(ur < 0 ? -ur : ur, ug < 0 ? -ug : ug, ub < 0 ? -ub : ub) * GUARD_GAIN;
+          var mv = Math.max(vr < 0 ? -vr : vr, vg < 0 ? -vg : vg, vb < 0 ? -vb : vb);
+          var or = out[0], og = out[1], ob = out[2];
+          if (mv > mu) {
+            var z = mu / mv;
+            or = out[3] + vr * z; og = out[4] + vg * z; ob = out[5] + vb * z;
+          }
+          // strength blends in the table's space; the result is clipped to it, then decoded
+          r = F[(clamp01(r + a * (or - r)) * LUT_N + 0.5) | 0];
+          g = F[(clamp01(g + a * (og - g)) * LUT_N + 0.5) | 0];
+          b = F[(clamp01(b + a * (ob - b)) * LUT_N + 0.5) | 0];
+          p = (y * w + x) * 4;
+          dst[p] = S[(clamp01(N[0] * r + N[1] * g + N[2] * b) * LUT_N + 0.5) | 0];
+          dst[p + 1] = S[(clamp01(N[3] * r + N[4] * g + N[5] * b) * LUT_N + 0.5) | 0];
+          dst[p + 2] = S[(clamp01(N[6] * r + N[7] * g + N[8] * b) * LUT_N + 0.5) | 0];
+          dst[p + 3] = 255;
+        }
+      }
     }
   }
 
@@ -189,9 +276,9 @@
     return s === 100 ? '' : ' ' + s + '%';
   }
 
-  /** Applies any film: the FilmLook curve and matrix, or a Lightroom table. */
-  function paint(src, dst, film, strength) {
-    if (film.t) applyLut(src, dst, film, strength);
+  /** Applies any film: the FilmLook curve and matrix, or a Lightroom table; src and dst are RGBA, w pixels wide. */
+  function paint(src, dst, w, film, strength) {
+    if (film.t) applyLut(src, dst, w, film, strength);
     else apply(src, dst, tables(film, strength));
   }
 
@@ -266,7 +353,7 @@
       if (state.comparing || !state.film) {
         vctx.putImageData(state.previewSrc, 0, 0);
       } else {
-        paint(state.previewSrc.data, state.previewOut.data, state.film, state.strength);
+        paint(state.previewSrc.data, state.previewOut.data, state.previewSrc.width, state.film, state.strength);
         vctx.putImageData(state.previewOut, 0, 0);
       }
       caption();
@@ -377,7 +464,7 @@
       for (; i < end; i++) {
         var c = canvases[i][0], f = canvases[i][1];
         if (f) {
-          paint(src.data, out.data, f, 100);
+          paint(src.data, out.data, src.width, f, 100);
           c.getContext('2d').putImageData(out, 0, 0);
         } else {
           c.getContext('2d').putImageData(src, 0, 0);
@@ -592,7 +679,7 @@
       // one film: work in place to keep memory low; several: keep the original pixels for every pass
       var out = films.length > 1 ? x.createImageData(s.w, s.h) : src;
       for (var i = 0; i < films.length && !cancelled; i++) {
-        paint(src.data, out.data, films[i], strength);
+        paint(src.data, out.data, s.w, films[i], strength);
         x.putImageData(out, 0, 0);
         var blob = await new Promise(function (r) { c.toBlob(r, 'image/jpeg', 0.92); });
         if ((await each(films[i], blob, i)) === false) break;
