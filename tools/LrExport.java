@@ -129,6 +129,7 @@ public class LrExport {
                 }
         for (int pass = 0; pass < SMOOTH_PASSES; pass++)
             for (int axis = 0; axis < 3; axis++) v = smooth(v, d, axis);
+        limitFall(v, d);
         byte[] t = new byte[n * 6];
         for (int i = 0; i < n * 3; i++) {
             int x = (int) Math.floor(Math.min(65535, Math.max(0, v[i])) + 0.5);
@@ -173,6 +174,44 @@ public class LrExport {
             return a + (x - d + 1) * (a - b);
         }
         return v[q + (x - p) * step];
+    }
+
+    // Many colour tables fall off a cliff in the last grid steps toward full blue: red and green drop by up to 7 times
+    // as fast as blue rises (Ricoh Positive Film at r22 g24, blue steps 29, 30, 31: red 172, 150, 94 of 255). Light
+    // cyans with blue at the top of sRGB (clear skies, white things under a blue cast, blue clipped at 255) sit on that
+    // cliff, and their gentle shading comes out as hard blotches of white and deep blue. So along blue, no channel may
+    // fall faster than FALL times the rise of blue; a pair of neighbours that falls faster is pulled together evenly
+    // (their mean stays), sweeping each line until it holds. Rises and the red and green axes are left alone, and so
+    // are black-and-white tables (more than a quarter of their entries within GREY of grey), whose fall in the blues
+    // is their colour filter. tools/make-lr.html does the same sums in the same order, so both write the same bytes.
+    static final double FALL = 1;
+    static final double GREY = 771;      // 3 of 255
+    static final int FALL_SWEEPS = 1000;
+
+    static void limitFall(double[] v, int d) {
+        int grey = 0;
+        for (int i = 0; i < v.length; i += 3)
+            if (Math.max(v[i], Math.max(v[i + 1], v[i + 2])) - Math.min(v[i], Math.min(v[i + 1], v[i + 2])) <= GREY) grey++;
+        if (grey * 4 > d * d * d) return;
+        double lim = FALL * 65535 / (d - 1);
+        for (int line = 0; line < d * d; line++)
+            for (int c = 0; c < 3; c++) {
+                int q0 = line * d * 3 + c;
+                boolean moved = true;
+                for (int sweep = 0; moved && sweep < FALL_SWEEPS; sweep++) {
+                    moved = false;
+                    for (int k = 0; k < d - 1; k++) {
+                        int q = q0 + k * 3;
+                        double df = v[q + 3] - v[q];
+                        if (df < -lim - 0.01) {
+                            double ex = (-lim - df) / 2;
+                            v[q] -= ex;
+                            v[q + 3] += ex;
+                            moved = true;
+                        }
+                    }
+                }
+            }
     }
 
     /** Every 5 characters hold 4 bytes as a little-endian base-85 number; a short last group holds one byte less than its length. */
