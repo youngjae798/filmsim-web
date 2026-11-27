@@ -511,6 +511,16 @@
         if (!raw && !pana) throw new Error('no readable raw image in this file');
         return develop(pana ? panaSensor(t, ifd0, pana) : sensor(t, ifd0, raw), model, orientation,
           standard ? previewPixels : null, standard ? null : STANDARD_TONE);
+      },
+      /** develop() with the slow part on workers (see developAsync); a promise of the same result. */
+      developAsync: function (previewPixels) {
+        if (!raw && !pana) return Promise.reject(new Error('no readable raw image in this file'));
+        try {
+          return developAsync(pana ? panaSensor(t, ifd0, pana) : sensor(t, ifd0, raw), model, orientation,
+            standard ? previewPixels : null, standard ? null : STANDARD_TONE);
+        } catch (e) {
+          return Promise.reject(e);
+        }
       }
     };
   }
@@ -831,6 +841,19 @@
   /** Develops sensor data (see sensor()) into RGBA pixels, turned by the EXIF orientation. The tones follow
    *  toneCurve when given (see curveTable), else the preview's (see toneTable). */
   function develop(s, model, orientation, previewPixels, toneCurve) {
+    var J = prepare(s, model, orientation, previewPixels, toneCurve);
+    var P = planes(J.w, NR_STRIP + 2 * NR_MARGIN), out = new Uint8ClampedArray(NR_STRIP * J.w * 4);
+    for (var y0 = 0; y0 < J.h; y0 += NR_STRIP) {
+      var y1 = Math.min(J.h, y0 + NR_STRIP);
+      developRows(J.data, 0, J.w, J.h, J.cfa, J.M, J.k, J.tone, J.noise, y0, y1, P, out);
+      place(J, y0, y1, out);
+    }
+    return { width: J.ow, height: J.oh, data: J.rgba, known: !!CAMERAS[model] };
+  }
+
+  /** The work develop() does before the strips: levels, defects, colour matrix, tones and noise level, and the
+   *  RGBA picture to write into. */
+  function prepare(s, model, orientation, previewPixels, toneCurve) {
     var w = s.w, h = s.h, data = s.data, cfa = s.cfa, black = s.black, white = s.white;
     var wb = s.wb || [2, 1, 1.5];
     var y, x;
@@ -867,89 +890,106 @@
       }
     }
     var tone = toneCurve ? curveTable(toneCurve) : toneTable(sample, previewPixels);
+    var k = 1 / 65535 * LUT_N / 8;          // kernels sum to 8x the value; to LUT index
+    var noise = noiseLevel(function (y0, y1, P) { demosaicRows(data, 0, w, h, cfa, M, k, tone, y0, y1, P); },
+      w, h, planes(w, Math.min(32, h)));
 
-    // output size and where each pixel goes for the EXIF orientation
+    // output size: turned for the EXIF orientation
     var turn = orientation >= 5 && orientation <= 8;
     var ow = turn ? h : w, oh = turn ? w : h;
-    var rgba = new Uint8ClampedArray(ow * oh * 4);
-    function dest(x, y) {
-      switch (orientation) {
-        case 2: return y * ow + (w - 1 - x);
-        case 3: return (h - 1 - y) * ow + (w - 1 - x);
-        case 4: return (h - 1 - y) * ow + x;
-        case 5: return x * ow + y;
-        case 6: return x * ow + (h - 1 - y);
-        case 7: return (w - 1 - x) * ow + (h - 1 - y);
-        case 8: return (w - 1 - x) * ow + y;
-        default: return y * ow + x;
+    return { w: w, h: h, data: data, cfa: cfa, M: M, k: k, tone: tone, noise: noise,
+      orientation: orientation, ow: ow, oh: oh, rgba: new Uint8ClampedArray(ow * oh * 4) };
+  }
+
+  /** Writes rows y0..y1-1 of the developed picture (out, RGBA, w wide, from its start) into J.rgba, turned. */
+  function place(J, y0, y1, out) {
+    var w = J.w, h = J.h, ow = J.ow, rgba = J.rgba, o = J.orientation;
+    if (o < 2 || o > 8) { rgba.set(out.subarray(0, (y1 - y0) * w * 4), y0 * w * 4); return; }
+    for (var y = y0, p = 0; y < y1; y++) {
+      for (var x = 0; x < w; x++, p += 4) {
+        var d;
+        switch (o) {
+          case 2: d = y * ow + (w - 1 - x); break;
+          case 3: d = (h - 1 - y) * ow + (w - 1 - x); break;
+          case 4: d = (h - 1 - y) * ow + x; break;
+          case 5: d = x * ow + y; break;
+          case 6: d = x * ow + (h - 1 - y); break;
+          case 7: d = (w - 1 - x) * ow + (h - 1 - y); break;
+          default: d = (w - 1 - x) * ow + y;   // 8
+        }
+        d *= 4;
+        rgba[d] = out[p]; rgba[d + 1] = out[p + 1]; rgba[d + 2] = out[p + 2]; rgba[d + 3] = out[p + 3];
       }
     }
-    var k = 1 / 65535 * LUT_N / 8;          // kernels sum to 8x the value; to LUT index
+  }
 
-    // Malvar-He-Cutler demosaic of rows y0..y1-1 into the planes of P (row y at (y - y0) * w), as Y, B - Y, R - Y;
-    // rows and columns past the edge are mirrored (keeps the CFA colour)
-    var col = [0, 0, 0];
+  /** Malvar-He-Cutler demosaic of rows y0..y1-1 into the planes of P (row y at (y - y0) * w), as Y, B - Y, R - Y
+   *  after the colour matrix M and the tones. src holds the sensor rows from row `base` on (normalised, w wide, the
+   *  whole picture h high); rows and columns past the picture's edge are mirrored (keeps the CFA colour), so src
+   *  must reach 2 rows past y0..y1-1 where the picture does. */
+  function demosaicRows(src, base, w, h, cfa, M, k, tone, y0, y1, P) {
+    var PY = P.Y, PU = P.U, PV = P.V, col = [0, 0, 0];
     function at(xx, yy) {
       if (xx < 0) xx = -xx; else if (xx >= w) xx = 2 * (w - 1) - xx;
       if (yy < 0) yy = -yy; else if (yy >= h) yy = 2 * (h - 1) - yy;
-      return data[yy * w + xx];
+      return src[(yy - base) * w + xx];
     }
-    function demosaic(y0, y1, P) {
-      var PY = P.Y, PU = P.U, PV = P.V;
-      for (var y = y0; y < y1; y++) {
-        var o = (y - y0) * w;
-        var edgeY = y < 2 || y >= h - 2;
-        var cfaRow = (y & 1) * 2;
-        for (var x = 0; x < w; x++) {
-          var c = cfa[cfaRow + (x & 1)], C, N1, S1, E1, W1, N2, S2, E2, W2, D;
-          if (edgeY || x < 2 || x >= w - 2) {
-            C = at(x, y); N1 = at(x, y - 1); S1 = at(x, y + 1); E1 = at(x + 1, y); W1 = at(x - 1, y);
-            N2 = at(x, y - 2); S2 = at(x, y + 2); E2 = at(x + 2, y); W2 = at(x - 2, y);
-            D = at(x - 1, y - 1) + at(x + 1, y - 1) + at(x - 1, y + 1) + at(x + 1, y + 1);
-          } else {
-            var i0 = y * w + x;
-            C = data[i0]; N1 = data[i0 - w]; S1 = data[i0 + w]; E1 = data[i0 + 1]; W1 = data[i0 - 1];
-            N2 = data[i0 - 2 * w]; S2 = data[i0 + 2 * w]; E2 = data[i0 + 2]; W2 = data[i0 - 2];
-            D = data[i0 - w - 1] + data[i0 - w + 1] + data[i0 + w - 1] + data[i0 + w + 1];
-          }
-          var cross2 = N2 + S2 + E2 + W2;
-          if (c === 1) {
-            var hk = 5 * C + 4 * (W1 + E1) - D - (W2 + E2) + 0.5 * (N2 + S2);
-            var vk = 5 * C + 4 * (N1 + S1) - D - (N2 + S2) + 0.5 * (W2 + E2);
-            col[1] = 8 * C;
-            if (cfa[cfaRow + ((x + 1) & 1)] === 0) { col[0] = hk; col[2] = vk; } else { col[0] = vk; col[2] = hk; }
-          } else {
-            col[c] = 8 * C;
-            col[1] = 4 * C + 2 * (N1 + S1 + E1 + W1) - cross2;
-            col[2 - c] = 6 * C + 2 * D - 1.5 * cross2;
-          }
-          var R = col[0], G = col[1], Bl = col[2];
-          var vr = (M[0] * R + M[1] * G + M[2] * Bl) * k, vg = (M[3] * R + M[4] * G + M[5] * Bl) * k, vb = (M[6] * R + M[7] * G + M[8] * Bl) * k;
-          var tr = tone[vr <= 0 ? 0 : vr >= LUT_N ? LUT_N : (vr + 0.5) | 0];
-          var tg = tone[vg <= 0 ? 0 : vg >= LUT_N ? LUT_N : (vg + 0.5) | 0];
-          var tb = tone[vb <= 0 ? 0 : vb >= LUT_N ? LUT_N : (vb + 0.5) | 0];
-          var ty = 0.299 * tr + 0.587 * tg + 0.114 * tb;
-          PY[o + x] = ty; PU[o + x] = tb - ty; PV[o + x] = tr - ty;
+    for (var y = y0; y < y1; y++) {
+      var o = (y - y0) * w;
+      var edgeY = y < 2 || y >= h - 2;
+      var cfaRow = (y & 1) * 2;
+      for (var x = 0; x < w; x++) {
+        var c = cfa[cfaRow + (x & 1)], C, N1, S1, E1, W1, N2, S2, E2, W2, D;
+        if (edgeY || x < 2 || x >= w - 2) {
+          C = at(x, y); N1 = at(x, y - 1); S1 = at(x, y + 1); E1 = at(x + 1, y); W1 = at(x - 1, y);
+          N2 = at(x, y - 2); S2 = at(x, y + 2); E2 = at(x + 2, y); W2 = at(x - 2, y);
+          D = at(x - 1, y - 1) + at(x + 1, y - 1) + at(x - 1, y + 1) + at(x + 1, y + 1);
+        } else {
+          var i0 = (y - base) * w + x;
+          C = src[i0]; N1 = src[i0 - w]; S1 = src[i0 + w]; E1 = src[i0 + 1]; W1 = src[i0 - 1];
+          N2 = src[i0 - 2 * w]; S2 = src[i0 + 2 * w]; E2 = src[i0 + 2]; W2 = src[i0 - 2];
+          D = src[i0 - w - 1] + src[i0 - w + 1] + src[i0 + w - 1] + src[i0 + w + 1];
         }
+        var cross2 = N2 + S2 + E2 + W2;
+        if (c === 1) {
+          var hk = 5 * C + 4 * (W1 + E1) - D - (W2 + E2) + 0.5 * (N2 + S2);
+          var vk = 5 * C + 4 * (N1 + S1) - D - (N2 + S2) + 0.5 * (W2 + E2);
+          col[1] = 8 * C;
+          if (cfa[cfaRow + ((x + 1) & 1)] === 0) { col[0] = hk; col[2] = vk; } else { col[0] = vk; col[2] = hk; }
+        } else {
+          col[c] = 8 * C;
+          col[1] = 4 * C + 2 * (N1 + S1 + E1 + W1) - cross2;
+          col[2 - c] = 6 * C + 2 * D - 1.5 * cross2;
+        }
+        var R = col[0], G = col[1], Bl = col[2];
+        var vr = (M[0] * R + M[1] * G + M[2] * Bl) * k, vg = (M[3] * R + M[4] * G + M[5] * Bl) * k, vb = (M[6] * R + M[7] * G + M[8] * Bl) * k;
+        var tr = tone[vr <= 0 ? 0 : vr >= LUT_N ? LUT_N : (vr + 0.5) | 0];
+        var tg = tone[vg <= 0 ? 0 : vg >= LUT_N ? LUT_N : (vg + 0.5) | 0];
+        var tb = tone[vb <= 0 ? 0 : vb >= LUT_N ? LUT_N : (vb + 0.5) | 0];
+        var ty = 0.299 * tr + 0.587 * tg + 0.114 * tb;
+        PY[o + x] = ty; PU[o + x] = tb - ty; PV[o + x] = tr - ty;
       }
     }
+  }
 
-    // develop in strips with a margin for the noise filters, then turn and write out
-    var P = planes(w, NR_STRIP + 2 * NR_MARGIN);
-    var noise = noiseLevel(demosaic, w, h, P);
+  /** Develops rows y0..y1-1 (y0 a multiple of NR_STRIP) in strips of NR_STRIP rows, each demosaiced with NR_MARGIN
+   *  rows more above and below for the noise filters, into out (RGBA, w wide, row y0 first, not yet turned).
+   *  src is as for demosaicRows; it must reach NR_MARGIN + 2 rows past y0..y1-1. P is planes(w, NR_STRIP + 2 * NR_MARGIN).
+   *  Uses nothing from outside but the noise functions and constants, so it also runs in a worker (see rawWorker). */
+  function developRows(src, base, w, h, cfa, M, k, tone, noise, y0, y1, P, out) {
     // chroma comes back from half size: each column's two half-size neighbours and the weight of the second
-    var hw = (w + 1) >> 1, hx0 = new Int32Array(w), hx1 = new Int32Array(w), wx = new Float32Array(w);
+    var hw = (w + 1) >> 1, hx0 = new Int32Array(w), hx1 = new Int32Array(w), wx = new Float32Array(w), x, y;
     for (x = 0; x < w; x++) {
       var fx = Math.min(hw - 1, Math.max(0, (x - 0.5) / 2));
       hx0[x] = fx | 0; hx1[x] = Math.min(hw - 1, hx0[x] + 1); wx[x] = fx - hx0[x];
     }
-    for (var y0 = 0; y0 < h; y0 += NR_STRIP) {
-      var y1 = Math.min(h, y0 + NR_STRIP), a = Math.max(0, y0 - NR_MARGIN), b = Math.min(h, y1 + NR_MARGIN);
+    for (var s0 = y0; s0 < y1; s0 += NR_STRIP) {
+      var s1 = Math.min(y1, s0 + NR_STRIP), a = Math.max(0, s0 - NR_MARGIN), b = Math.min(h, s1 + NR_MARGIN);
       var hn = (b - a + 1) >> 1;
-      demosaic(a, b, P);
-      denoise(P, w, b - a, y0 - a, y1 - a, noise);
-      for (y = y0; y < y1; y++) {
-        var row = (y - a) * w, o = y * ow * 4;
+      demosaicRows(src, base, w, h, cfa, M, k, tone, a, b, P);
+      denoise(P, w, b - a, s0 - a, s1 - a, noise);
+      for (y = s0; y < s1; y++) {
+        var row = (y - a) * w, o = (y - y0) * w * 4;
         var fy = Math.min(hn - 1, Math.max(0, (y - a - 0.5) / 2)), hy0 = fy | 0, wy = fy - hy0;
         var ra = hy0 * hw, rb = Math.min(hn - 1, hy0 + 1) * hw;
         for (x = 0; x < w; x++) {
@@ -957,12 +997,110 @@
           var tu = (P.fU[p00] * (1 - fw) + P.fU[p01] * fw) * (1 - wy) + (P.fU[p10] * (1 - fw) + P.fU[p11] * fw) * wy;
           var tv = (P.fV[p00] * (1 - fw) + P.fV[p01] * fw) * (1 - wy) + (P.fV[p10] * (1 - fw) + P.fV[p11] * fw) * wy;
           var ty = P.L[row + x], tr = ty + tv, tb = ty + tu, tg = (ty - 0.299 * tr - 0.114 * tb) / 0.587;
-          var d = orientation === 1 ? o + x * 4 : dest(x, y) * 4;
-          rgba[d] = tr; rgba[d + 1] = tg; rgba[d + 2] = tb; rgba[d + 3] = 255;
+          var d = o + x * 4;
+          out[d] = tr; out[d + 1] = tg; out[d + 2] = tb; out[d + 3] = 255;
         }
       }
     }
-    return { width: ow, height: oh, data: rgba, known: !!CAMERAS[model] };
+  }
+
+  // ---------------------------------------------------------------- workers
+
+  // The strips are most of the time (about 4 s of 4.6 s for 24 MP) and each one only reads its own rows and
+  // margins, so developAsync hands them to workers: each strip gets its sensor rows as a copy and comes back as RGBA,
+  // the same bytes develop() writes. As in app.js, a page opened as file:// cannot load a worker from a file, so the
+  // worker is made from this file's functions (and the constants they use) through a Blob. The workers are made for
+  // one picture and ended after it, so the planes they hold (about 40 MB each for 24 MP) do not stay.
+
+  // 8 were as fast as 16 for 24 MP (16 strips) on 8 cores with 16 threads, at half the memory
+  var RAW_WORKERS_MAX = 8;
+  var rawWorkersOff = false;   // set when workers cannot be made here
+
+  /** The worker's message handler: {J (w, h, cfa, M, k, tone, noise)} once, then {y0, y1, base, src} for each strip. */
+  function rawWorker(e) {
+    var m = e.data, me = rawWorker;
+    if (m.J) { me.J = m.J; me.P = planes(m.J.w, NR_STRIP + 2 * NR_MARGIN); }
+    if (!m.src) return;
+    var J = me.J, out = new Uint8ClampedArray((m.y1 - m.y0) * J.w * 4);
+    developRows(new Uint16Array(m.src), m.base, J.w, J.h, J.cfa, J.M, J.k, J.tone, J.noise, m.y0, m.y1, me.P, out);
+    postMessage({ out: out.buffer }, [out.buffer]);
+  }
+
+  /** Source of the worker: the constants and functions developRows uses, in a function of its own like this file. */
+  function rawWorkerCode() {
+    var consts = { LUT_N: LUT_N, NR_STRIP: NR_STRIP, NR_MARGIN: NR_MARGIN, NR_LUMA: NR_LUMA, NR_CHROMA: NR_CHROMA,
+      NR_RANGE: NR_RANGE, NR_LUMA_R: NR_LUMA_R, NR_CHROMA_R: NR_CHROMA_R, NR_COARSE_R: NR_COARSE_R,
+      NR_LUMA_SPACE: NR_LUMA_SPACE, NR_CHROMA_SPACE: NR_CHROMA_SPACE, NR_COARSE_SPACE: NR_COARSE_SPACE };
+    var code = "(function () {\n'use strict';\n";
+    for (var name in consts) {
+      var v = consts[name];
+      // a number's text gives it back exactly, so the Float32Array values are the same
+      code += 'var ' + name + ' = ' + (typeof v === 'number' ? String(v) : 'new Float32Array([' + Array.prototype.join.call(v, ',') + '])') + ';\n';
+    }
+    return code + [planes, halvePlane, addScaledUp, halve, denoise, smoothPlane, smoothLuma, rangeWeight, smoothChroma,
+      demosaicRows, developRows, rawWorker].join('\n\n') + '\nself.onmessage = rawWorker;\n})();\n';
+  }
+
+  /** Workers for one picture, or null where they cannot be made. */
+  function rawPool() {
+    var n = Math.min(RAW_WORKERS_MAX, typeof navigator !== 'undefined' && navigator.hardwareConcurrency || 4), list = [];
+    if (rawWorkersOff || n < 2 || typeof Worker === 'undefined' || typeof Blob === 'undefined') return null;
+    try {
+      var url = URL.createObjectURL(new Blob([rawWorkerCode()], { type: 'text/javascript' }));
+      for (var i = 0; i < n; i++) list.push(new Worker(url));
+      URL.revokeObjectURL(url);
+      return list;
+    } catch (e) {
+      console.warn('workers not available, raw files develop on the page', e);
+      list.forEach(function (wk) { wk.terminate(); });
+      rawWorkersOff = true;
+      return null;
+    }
+  }
+
+  /** develop() with the strips on workers; resolves to the same result. Falls back to develop() on the page. */
+  function developAsync(s, model, orientation, previewPixels, toneCurve) {
+    var J = prepare(s, model, orientation, previewPixels, toneCurve), pool = rawPool();
+    var result = { width: J.ow, height: J.oh, data: J.rgba, known: !!CAMERAS[model] };
+    var total = Math.ceil(J.h / NR_STRIP);
+    function onPage() {
+      var P = planes(J.w, NR_STRIP + 2 * NR_MARGIN), out = new Uint8ClampedArray(NR_STRIP * J.w * 4);
+      for (var y0 = 0; y0 < J.h; y0 += NR_STRIP) {
+        var y1 = Math.min(J.h, y0 + NR_STRIP);
+        developRows(J.data, 0, J.w, J.h, J.cfa, J.M, J.k, J.tone, J.noise, y0, y1, P, out);
+        place(J, y0, y1, out);
+      }
+      return result;
+    }
+    if (!pool || total < 2) return Promise.resolve().then(onPage);
+    var setup = { J: { w: J.w, h: J.h, cfa: J.cfa, M: J.M, k: J.k, tone: J.tone, noise: J.noise } };
+    return new Promise(function (resolve, reject) {
+      var sent = 0, done = 0, over = false;
+      function end() { over = true; pool.forEach(function (wk) { wk.terminate(); }); }
+      function send(wk) {
+        var y0 = sent++ * NR_STRIP, y1 = Math.min(J.h, y0 + NR_STRIP);
+        var top = Math.max(0, y0 - NR_MARGIN - 2), bottom = Math.min(J.h, y1 + NR_MARGIN + 2);
+        var part = J.data.slice(top * J.w, bottom * J.w);
+        wk.onmessage = function (e) {
+          if (over) return;
+          place(J, y0, y1, new Uint8ClampedArray(e.data.out));
+          if (++done === total) { end(); resolve(result); } else if (sent < total) send(wk);
+        };
+        wk.postMessage({ y0: y0, y1: y1, base: top, src: part.buffer }, [part.buffer]);
+      }
+      pool.forEach(function (wk) {
+        wk.onerror = function (e) {
+          if (e.preventDefault) e.preventDefault();
+          if (over) return;
+          console.warn('raw worker failed, developing on the page', e.message || e);
+          end();
+          rawWorkersOff = true;
+          try { resolve(onPage()); } catch (err) { reject(err); }
+        };
+        wk.postMessage(setup);
+      });
+      for (var i = 0; i < pool.length && sent < total; i++) send(pool[i]);
+    });
   }
 
   /** True when the file name says this is a raw file raw.js may read (Sony, Panasonic). */

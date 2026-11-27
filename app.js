@@ -171,28 +171,50 @@
   var GUARD_STRIP = 64;   // rows per pass; GUARD_R more above and below are read
   var guardW = null;
 
-  /** src and dst are RGBA byte arrays w pixels wide (may be the same one). */
-  function applyLut(src, dst, w, film, strength) {
+  /** The tables and numbers lutRows needs, apart from the film's own (T, d, a); made fresh on each call. */
+  function lutBase() {
     lutCurves();
     if (!guardW) {
       guardW = new Float64Array(256);
       for (var i = 0; i < 256; i++) guardW[i] = i > 3 * GUARD_SIGMA ? 0 : Math.exp(-(i / GUARD_SIGMA) * (i / GUARD_SIGMA));
     }
-    var a = strengthOf(film, strength) / 100;
-    var T = lutOf(film), d = film.d;
-    var M = TO_PRO, N = TO_SRGB, G = toGamma, F = fromGamma, S = toSrgb8, L = lin8, GW = guardW, R = GUARD_R;
-    var h = src.length / 4 / w, rows = GUARD_STRIP + 2 * R;
+    return { M: TO_PRO, N: TO_SRGB, G: toGamma, F: fromGamma, S: toSrgb8, L: lin8, GW: guardW,
+      R: GUARD_R, gain: GUARD_GAIN, n: LUT_N, strip: GUARD_STRIP };
+  }
+
+  /** lutBase() with the film's table, its size and the strength (0..2). */
+  function lutContext(film, strength) {
+    var c = lutBase();
+    c.T = lutOf(film);
+    c.d = film.d;
+    c.a = strengthOf(film, strength) / 100;
+    return c;
+  }
+
+  /** src and dst are RGBA byte arrays w pixels wide (may be the same one). */
+  function applyLut(src, dst, w, film, strength) {
+    var h = src.length / 4 / w;
+    lutRows(src, dst, w, h, 0, h, lutContext(film, strength));
+  }
+
+  /** The look (with the guard) for rows y0..y1-1 of a photo w x h. src holds the photo's rows from max(0, y0 - c.R)
+   *  on (at least up to y1 + c.R), dst gets rows y0..y1-1 from its start; both RGBA. With y0 = 0 they may be the
+   *  same array. Uses nothing from outside but clamp01 and lookup, so it also runs in a worker (see lutWorker). */
+  function lutRows(src, dst, w, h, y0, y1, c) {
+    var T = c.T, d = c.d, a = c.a, M = c.M, N = c.N, G = c.G, F = c.F, S = c.S, L = c.L, GW = c.GW, R = c.R;
+    var GAIN = c.gain, LUT_N = c.n, STRIP = c.strip;
+    var base = Math.max(0, y0 - R), rows = STRIP + 2 * R;
     // the photo's pixels (8-bit, then in the table's space) for this strip and its margins; the 8-bit rows are kept
     // because dst may be src, so rows above the strip are already overwritten
     var orig = new Uint8Array(rows * w * 4), prev = new Uint8Array(rows * w * 4), prevTop = 0, prevEnd = 0;
     var P = new Float64Array(rows * w * 3), H = new Float64Array(rows * w * 3);
     var out = new Float64Array(6);
-    for (var y0 = 0; y0 < h; y0 += GUARD_STRIP) {
-      var y1 = Math.min(h, y0 + GUARD_STRIP), top = Math.max(0, y0 - R), end = Math.min(h, y1 + R);
+    for (var s0 = y0; s0 < y1; s0 += STRIP) {
+      var s1 = Math.min(y1, s0 + STRIP), top = Math.max(0, s0 - R), end = Math.min(h, s1 + R);
       var t = orig; orig = prev; prev = t;
       for (var y = top; y < end; y++) {
         var from = y < prevEnd && y >= prevTop ? prev.subarray((y - prevTop) * w * 4, (y - prevTop + 1) * w * 4)
-          : src.subarray(y * w * 4, (y + 1) * w * 4);
+          : src.subarray((y - base) * w * 4, (y - base + 1) * w * 4);
         orig.set(from, (y - top) * w * 4);
       }
       prevTop = top; prevEnd = end;
@@ -206,44 +228,44 @@
       for (y = top; y < end; y++) {
         var row = (y - top) * w;
         for (var x = 0; x < w; x++) {
-          var c = row + x, c4 = c * 4, sw = 0, s0 = 0, s1 = 0, s2 = 0;
+          var cc = row + x, c4 = cc * 4, sw = 0, v0 = 0, v1 = 0, v2 = 0;
           var k0 = x < R ? -x : -R, k1 = x + R < w ? R : w - 1 - x;
           for (var k = k0; k <= k1; k++) {
-            var e = (c + k) * 4, f = (c + k) * 3;
+            var e = (cc + k) * 4, f = (cc + k) * 3;
             var dr = orig[e] - orig[c4], dg = orig[e + 1] - orig[c4 + 1], db = orig[e + 2] - orig[c4 + 2];
             if (dr < 0) dr = -dr;
             if (dg < 0) dg = -dg;
             if (db < 0) db = -db;
             var wt = GW[dr > dg ? (dr > db ? dr : db) : (dg > db ? dg : db)];
-            sw += wt; s0 += wt * P[f]; s1 += wt * P[f + 1]; s2 += wt * P[f + 2];
+            sw += wt; v0 += wt * P[f]; v1 += wt * P[f + 1]; v2 += wt * P[f + 2];
           }
-          H[c * 3] = s0 / sw; H[c * 3 + 1] = s1 / sw; H[c * 3 + 2] = s2 / sw;
+          H[cc * 3] = v0 / sw; H[cc * 3 + 1] = v1 / sw; H[cc * 3 + 2] = v2 / sw;
         }
       }
       // then along columns for the strip's own rows, and the look
-      for (y = y0; y < y1; y++) {
+      for (y = s0; y < s1; y++) {
         row = (y - top) * w;
         var j0 = y - top < R ? top - y : -R, j1 = y + R < end ? R : end - 1 - y;
         for (x = 0; x < w; x++) {
-          c = row + x; c4 = c * 4; sw = 0; s0 = 0; s1 = 0; s2 = 0;
+          cc = row + x; c4 = cc * 4; sw = 0; v0 = 0; v1 = 0; v2 = 0;
           for (k = j0; k <= j1; k++) {
-            e = (c + k * w) * 4; f = (c + k * w) * 3;
+            e = (cc + k * w) * 4; f = (cc + k * w) * 3;
             dr = orig[e] - orig[c4]; dg = orig[e + 1] - orig[c4 + 1]; db = orig[e + 2] - orig[c4 + 2];
             if (dr < 0) dr = -dr;
             if (dg < 0) dg = -dg;
             if (db < 0) db = -db;
             wt = GW[dr > dg ? (dr > db ? dr : db) : (dg > db ? dg : db)];
-            sw += wt; s0 += wt * H[f]; s1 += wt * H[f + 1]; s2 += wt * H[f + 2];
+            sw += wt; v0 += wt * H[f]; v1 += wt * H[f + 1]; v2 += wt * H[f + 2];
           }
-          s0 /= sw; s1 /= sw; s2 /= sw;
-          q = c * 3;
+          v0 /= sw; v1 /= sw; v2 /= sw;
+          q = cc * 3;
           var r = P[q], g = P[q + 1], b = P[q + 2];
           lookup(T, d, r, g, b, out, 0);
-          lookup(T, d, s0, s1, s2, out, 3);
+          lookup(T, d, v0, v1, v2, out, 3);
           // the table's answer to the pixel's difference from the smoothed copy, scaled down where it is too large
           var vr = out[0] - out[3], vg = out[1] - out[4], vb = out[2] - out[5];
-          var ur = r - s0, ug = g - s1, ub = b - s2;
-          var mu = Math.max(ur < 0 ? -ur : ur, ug < 0 ? -ug : ug, ub < 0 ? -ub : ub) * GUARD_GAIN;
+          var ur = r - v0, ug = g - v1, ub = b - v2;
+          var mu = Math.max(ur < 0 ? -ur : ur, ug < 0 ? -ug : ug, ub < 0 ? -ub : ub) * GAIN;
           var mv = Math.max(vr < 0 ? -vr : vr, vg < 0 ? -vg : vg, vb < 0 ? -vb : vb);
           var or = out[0], og = out[1], ob = out[2];
           if (mv > mu) {
@@ -254,7 +276,7 @@
           r = F[(clamp01(r + a * (or - r)) * LUT_N + 0.5) | 0];
           g = F[(clamp01(g + a * (og - g)) * LUT_N + 0.5) | 0];
           b = F[(clamp01(b + a * (ob - b)) * LUT_N + 0.5) | 0];
-          p = (y * w + x) * 4;
+          p = ((y - y0) * w + x) * 4;
           dst[p] = S[(clamp01(N[0] * r + N[1] * g + N[2] * b) * LUT_N + 0.5) | 0];
           dst[p + 1] = S[(clamp01(N[3] * r + N[4] * g + N[5] * b) * LUT_N + 0.5) | 0];
           dst[p + 2] = S[(clamp01(N[6] * r + N[7] * g + N[8] * b) * LUT_N + 0.5) | 0];
@@ -262,6 +284,114 @@
         }
       }
     }
+  }
+
+  // Workers. The look is the slow part (seconds for a full-size photo), and every strip of GUARD_STRIP rows only
+  // reads GUARD_R rows around it, so the photo is cut into bands that workers do side by side. Each band gets its
+  // rows and margins as a copy and comes back as bytes, so the result is the same as lutRows over the whole photo.
+  // Pages opened as file:// may not load a worker from a file, so the worker is made from this file's own functions
+  // through a Blob; where that fails the look runs here as before.
+
+  /** The worker's message handler: {base} once, then {T?, d, a, w, h, y0, y1, src} for each band. */
+  function lutWorker(e) {
+    var m = e.data, me = lutWorker;
+    if (m.base) me.base = m.base;
+    if (m.T) me.T = m.T;
+    if (!m.src) return;
+    var c = me.base, dst = new Uint8ClampedArray((m.y1 - m.y0) * m.w * 4);
+    c.T = me.T; c.d = m.d; c.a = m.a;
+    lutRows(new Uint8ClampedArray(m.src), dst, m.w, m.h, m.y0, m.y1, c);
+    postMessage({ dst: dst.buffer }, [dst.buffer]);
+  }
+
+  var LUT_WORKERS_MAX = 16;
+  var lutWorkers = null;   // [{worker, T (table it holds), done (callback of its band)}]; false = not available
+
+  function lutPool() {
+    if (lutWorkers !== null) return lutWorkers;
+    lutWorkers = false;
+    var n = Math.min(LUT_WORKERS_MAX, navigator.hardwareConcurrency || 4), list = [];
+    if (n < 2 || typeof Worker === 'undefined' || typeof Blob === 'undefined') return false;
+    try {
+      var code = "(function () {\n'use strict';\n" + [clamp01, lookup, lutRows, lutWorker].join('\n\n') +
+        '\nself.onmessage = lutWorker;\n})();\n';
+      var url = URL.createObjectURL(new Blob([code], { type: 'text/javascript' })), base = lutBase();
+      for (var i = 0; i < n; i++) {
+        var wk = { worker: new Worker(url), T: null, done: null };
+        wk.worker.onmessage = lutReply(wk, false);
+        wk.worker.onerror = lutReply(wk, true);
+        wk.worker.postMessage({ base: base });
+        list.push(wk);
+      }
+      lutWorkers = list;
+    } catch (e) {
+      console.warn('workers not available, the looks run on the page', e);
+      list.forEach(function (wk) { wk.worker.terminate(); });
+    }
+    return lutWorkers;
+  }
+
+  function lutReply(wk, failed) {
+    return function (e) {
+      var done = wk.done;
+      wk.done = null;
+      if (failed) {
+        if (e.preventDefault) e.preventDefault();
+        console.warn('look worker failed, the looks run on the page from now on', e.message || e);
+        if (lutWorkers) lutWorkers.forEach(function (w) { w.worker.terminate(); });
+        lutWorkers = false;
+      }
+      if (done) done(failed ? e.message || 'worker failed' : null, failed ? null : e.data);
+    };
+  }
+
+  var lutQueue = Promise.resolve();
+
+  /** applyLut on the workers; resolves when dst is written. One photo at a time (later calls wait). */
+  function applyLutAsync(src, dst, w, film, strength) {
+    var run = lutQueue.then(function () { return lutBands(src, dst, w, film, strength); });
+    lutQueue = run.catch(function () {});
+    return run;
+  }
+
+  function lutBands(src, dst, w, film, strength) {
+    var h = src.length / 4 / w, c = lutContext(film, strength), pool = lutPool();
+    if (!pool || h < 2 * GUARD_STRIP) { lutRows(src, dst, w, h, 0, h, c); return Promise.resolve(); }
+    // a few bands per worker so they finish close together; whole strips, so the strips are those of lutRows
+    var rows = Math.ceil(h / GUARD_STRIP / (pool.length * 3)) * GUARD_STRIP, total = Math.ceil(h / rows);
+    return new Promise(function (resolve, reject) {
+      var sent = 0, written = 0, held = [], over = false;
+      function send(wk) {
+        var id = sent++, y0 = id * rows, y1 = Math.min(h, y0 + rows);
+        var top = Math.max(0, y0 - GUARD_R), end = Math.min(h, y1 + GUARD_R);
+        var part = src.slice(top * w * 4, end * w * 4);
+        var msg = { d: c.d, a: c.a, w: w, h: h, y0: y0, y1: y1, src: part.buffer };
+        if (wk.T !== c.T) { msg.T = c.T; wk.T = c.T; }
+        wk.done = function (err, data) {
+          if (over) return;
+          if (err) { fail(err); return; }
+          held[id] = new Uint8ClampedArray(data.dst);
+          if (sent < total) send(wk);
+          // a band is written once the band below it has its copy: dst may be src, and that band reads GUARD_R rows up
+          while (written < total && held[written] && (written + 1 < sent || written + 1 === total)) {
+            dst.set(held[written], written * rows * w * 4);
+            held[written++] = null;
+          }
+          if (written === total) { over = true; resolve(); }
+        };
+        wk.worker.postMessage(msg, [part.buffer]);
+      }
+      function fail(err) {
+        over = true;
+        // start again here, unless some of src is already overwritten
+        if (src !== dst || written === 0) {
+          try { lutRows(src, dst, w, h, 0, h, c); resolve(); } catch (e) { reject(e); }
+        } else {
+          reject(new Error(err));
+        }
+      }
+      for (var i = 0; i < pool.length && sent < total; i++) send(pool[i]);
+    });
   }
 
   /** The strength (percent) a film really gets: Lightroom tables go up to 200% (Camera Raw's Amount allows 0..2),
@@ -280,6 +410,13 @@
   function paint(src, dst, w, film, strength) {
     if (film.t) applyLut(src, dst, w, film, strength);
     else apply(src, dst, tables(film, strength));
+  }
+
+  /** paint() with Lightroom tables on the workers; resolves when dst is written. */
+  function paintAsync(src, dst, w, film, strength) {
+    if (film.t) return applyLutAsync(src, dst, w, film, strength);
+    apply(src, dst, tables(film, strength));
+    return Promise.resolve();
   }
 
   // ---------------------------------------------------------------- images
@@ -342,21 +479,33 @@
 
   // ---------------------------------------------------------------- preview
 
-  var queued = false;
+  var queued = false, painting = false, again = false;
 
+  /** Draws the preview on the next frame. A look being worked out is let finish (and shown), then drawn again
+   *  if anything changed meanwhile. */
   function render() {
+    if (painting) { again = true; return; }
     if (queued) return;
     queued = true;
     requestAnimationFrame(function () {
       queued = false;
-      if (!state.previewSrc) return;
+      var src = state.previewSrc, out = state.previewOut;
+      if (!src) return;
       if (state.comparing || !state.film) {
-        vctx.putImageData(state.previewSrc, 0, 0);
-      } else {
-        paint(state.previewSrc.data, state.previewOut.data, state.previewSrc.width, state.film, state.strength);
-        vctx.putImageData(state.previewOut, 0, 0);
+        vctx.putImageData(src, 0, 0);
+        caption();
+        return;
       }
-      caption();
+      painting = true;
+      var film = state.film, strength = state.strength;
+      paintAsync(src.data, out.data, src.width, film, strength).catch(function (e) {
+        console.warn('preview look failed, done on the page', e);
+        paint(src.data, out.data, src.width, film, strength);
+      }).then(function () {
+        painting = false;
+        if (src === state.previewSrc) vctx.putImageData(out, 0, 0);
+        if (again) { again = false; render(); } else caption();
+      });
     });
   }
 
@@ -572,7 +721,7 @@
       if (info.supported) {
         try {
           // the camera's preview sets the tones (see raw.js)
-          var out = info.develop(prev ? pixels(prev, 1024) : null);
+          var out = await info.developAsync(prev ? pixels(prev, 1024) : null);
           var c = canvas(out.width, out.height);
           c.getContext('2d').putImageData(new ImageData(out.data, out.width, out.height), 0, 0);
           if (prev) URL.revokeObjectURL(prev.src);
@@ -679,7 +828,7 @@
       // one film: work in place to keep memory low; several: keep the original pixels for every pass
       var out = films.length > 1 ? x.createImageData(s.w, s.h) : src;
       for (var i = 0; i < films.length && !cancelled; i++) {
-        paint(src.data, out.data, s.w, films[i], strength);
+        await paintAsync(src.data, out.data, s.w, films[i], strength);
         x.putImageData(out, 0, 0);
         var blob = await new Promise(function (r) { c.toBlob(r, 'image/jpeg', 0.92); });
         if ((await each(films[i], blob, i)) === false) break;

@@ -18,6 +18,13 @@ FilmSim 카메라 앱의 필름 색감(238종)과 Lightroom 프로필(32종)을 
 - 빌드, 서버, 패키지 설치가 없습니다. `FilmSim_Web.html`을 브라우저로 직접 엽니다(`file://`).
 - 인터넷 없이 동작해야 합니다. CDN이나 외부 라이브러리를 넣지 말고, 필요한 것은 직접 작성합니다.
 - 스크립트는 `<script src>` 네 개(`films.js`, `lr.js`, `raw.js`, `app.js`)뿐입니다. `file://`에서는 ES 모듈과 `fetch`가 막히므로 쓰지 않습니다.
+- 무거운 계산 두 가지(Lightroom 프로필, RAW 현상)는 CPU 코어 여러 개로 나눕니다(아래 "Lightroom 워커", "RAW 워커").
+  `file://`에서는 파일로 워커를 띄울 수 없고 `SharedArrayBuffer`도 쓸 수 없어서, 두 파일 모두 자기 함수들의 소스를 이어 붙인 Blob으로
+  워커를 만들고(함수 하나로 감쌈) 띠마다 복사본을 transfer로 주고받습니다. `--allow-file-access-from-files` 없이 연 페이지에서도 뜹니다.
+  - 워커 수는 `navigator.hardwareConcurrency`(없으면 4)이고, 2보다 작으면 워커 없이 페이지에서 같은 함수로 계산합니다.
+    워커를 만들 수 없거나 실패해도 페이지에서 계산합니다. 어느 길이든 결과는 바이트 단위로 같습니다.
+  - 2코어(Chrome을 물리 코어 두 개에 묶고 `hardwareConcurrency`를 2로 바꿈)에서 Lightroom 1,000만 화소 12.6~13.6 → 6.8~7.2초,
+    α7 ARW 현상 5.5 → 3.4초였습니다. Chrome은 코어를 묶어도 `hardwareConcurrency`를 그대로(16) 알려 주는데, 그때도 워커 없을 때보다 빨랐습니다.
 
 ## 파일과 역할
 
@@ -110,7 +117,8 @@ FilmSim 카메라 앱의 필름 색감(238종)과 Lightroom 프로필(32종)을 
   처음 볼 때(다듬기만 한 표) 건물 창문 격자, 크레인 경계는 눈으로 차이가 없었습니다. 바뀐 화소는 25~45%지만 4단계 넘게 바뀐 것은 2% 이하이고,
   주로 하늘과 흰 벽의 얼룩이었습니다(Velvia는 흰 벽의 분홍·연두 얼룩이 사라짐).
   시험한 다른 값: GAIN 1.5·R 8·σ 4는 얼룩이 덜 지워짐(Ricoh 2.15), GAIN 0.5는 세부 대비까지 줄어서 쓰지 않음.
-- 속도: 1,000만 화소에 node 약 9초(억제 전 0.7초). 사용자가 느려져도 괜찮다고 했습니다. 미리보기(긴 변 1800)는 1~2초.
+- 속도: 1,000만 화소에 node 약 9초, Chrome 페이지 스레드 12.5초(억제 전 0.7초). 사용자가 느려져도 괜찮다고 했습니다.
+  그래서 아래 "Lightroom 워커"로 나눠 Chrome(8코어 16스레드) 약 2초, 미리보기(긴 변 1800)는 0.5초 정도입니다.
 - 이 값들을 바꾸면 하늘 노이즈 기준값, 단색 패치(패치가 `2 × GUARD_R`보다 커야 가운데가 이웃 색의 영향을 받지 않음),
   ACROS 회색, 강도 0% 원본 그대로를 다시 확인합니다.
   - 흑백 프로필(ACROS)을 입히면 컬러 패치가 회색(채널 차이 ±2 정도)이 나와야 합니다(표 축 순서 확인용).
@@ -119,6 +127,19 @@ FilmSim 카메라 앱의 필름 색감(238종)과 Lightroom 프로필(32종)을 
   `tables`도 자체로 100%에서 자르므로 카메라 앱 결과는 바뀌지 않습니다.
   캡션과 파일 이름에는 `strengthTag()`로 실제 강도를 적습니다. 100%를 넘기고 카메라 앱 필름이 보이거나 골라져 있으면 `#strengthNote`가 나옵니다.
   썸네일은 언제나 100%로 그립니다.
+
+### Lightroom 워커 (`applyLutAsync`)
+
+- 계산 본체는 `lutRows(src, dst, w, h, y0, y1, c)` 하나입니다. 바깥 이름은 `clamp01`, `lookup`만 쓰고 표와 상수는 `c`(`lutContext()`)로 받습니다.
+  동기 `applyLut()`은 사진 전체에 `lutRows`를 한 번 부르고(썸네일, 워커가 없을 때), `applyLutAsync()`는 워커에 띠로 나눠 줍니다.
+  `lutRows`나 `lutWorker`에 바깥 변수를 쓰면 워커에서 깨지니, 필요한 값은 `lutBase()`/`c`에 더합니다.
+- 워커는 `[clamp01, lookup, lutRows, lutWorker]`의 소스로 만듭니다(`lutPool()`, 처음 쓸 때 한 번, 최대 `LUT_WORKERS_MAX`(16)개, 계속 둠).
+  띠마다 위아래 `GUARD_R`줄을 더한 복사본을 transfer로 보냅니다. 띠는 `GUARD_STRIP`의 배수라 띠 안의 줄 나눔도 전체 계산과 같고,
+  결과는 바이트 단위로 같습니다(32종 × 0/100/200%, 같은 배열에 덮어쓸 때 포함).
+- `dst`가 `src`와 같아도 되도록, 한 띠의 결과는 그 아래 띠의 복사본을 보낸 뒤에 씁니다(아래 띠가 위로 `GUARD_R`줄을 읽음).
+  워커가 실패하면 풀을 끄고(`lutWorkers = false`) 페이지에서 다시 계산합니다. 같은 배열에 이미 쓴 뒤라면 실패를 돌려줍니다.
+- 호출은 `lutQueue`로 한 번에 하나씩입니다. `render()`는 계산하는 동안 들어온 요청을 모아 끝난 뒤 한 번 더 그리고,
+  `#caption`은 마지막 그림을 그린 뒤에 바꿉니다(시험에서 캡션이 바뀌면 그 그림이 나와 있음).
 
 ### Lightroom 표 다듬기
 
@@ -187,6 +208,9 @@ FilmSim 카메라 앱의 필름 색감(238종)과 Lightroom 프로필(32종)을 
   - 새 제조사를 넣을 때도 같은 모양을 돌려주는 함수를 만들어 `develop()`에 넘깁니다. 확장자는 `isRaw()`에 더합니다.
 - `develop()` 순서: 레벨 정규화 → 불량 화소 보정 → Malvar-He-Cutler 디모자이크 → 기종별 색 행렬(`CAMERAS`, 키는 EXIF 모델 이름)
   → 톤 커브 → 노이즈 감소 → EXIF 방향대로 돌려 RGBA로 씁니다.
+  - 코드는 `prepare()`(정규화, 불량 화소, 색 행렬, 톤 표, 노이즈 세기, 결과 배열), `developRows()`(`NR_STRIP`줄 띠마다
+    `demosaicRows()` → `denoise()` → 돌리기 전 RGBA), `place()`(EXIF 방향대로 결과 배열에 씀)로 나뉩니다.
+    `develop()`은 이것들을 차례로 부르고, 페이지는 `developAsync()`(`open().developAsync()`)를 씁니다. 아래 "RAW 워커" 참고.
 - 톤 커브(`tone`, 0..255 반올림 전 값의 표)는 둘 중 하나입니다.
   - 보통은 카메라 미리보기 JPEG의 밝기 분포에 맞춥니다(`toneTable()`). 미리보기가 없으면(Panasonic `.raw`) sRGB로만 바꿉니다.
   - Sony 파일의 크리에이티브 스타일이 Standard(Creative Look 기종은 `ST`)가 아니거나 대비가 0이 아니면 고정 커브
@@ -206,8 +230,20 @@ FilmSim 카메라 앱의 필름 색감(238종)과 Lightroom 프로필(32종)을 
     ¼ 크기 필터 때문에 `NR_MARGIN`은 16이고, 띠 시작이 4의 배수여야 띠마다 ¼ 격자가 맞습니다(`NR_STRIP`은 4의 배수로 둠).
   - 세기는 `noiseLevel()`이 사진마다 잽니다(띠 몇 개를 현상해 8×8 블록 중 조용한 20%). 필터 폭은 그 값의 `NR_LUMA`·`NR_CHROMA`배라
     노이즈가 적은 사진은 거의 그대로 나옵니다.
-  - 속도: 2,400만 화소(α7) 현상이 node 4.5초·Chrome 5.0초입니다(노이즈 감소 없이는 1,000만 화소 0.3초).
+  - 속도: 2,400만 화소(α7) 현상이 node 4.5초·Chrome 5.0초입니다(노이즈 감소 없이는 1,000만 화소 0.3초). 그중 띠 처리가 3.9초라
+    워커로 나눠 Chrome(8코어 16스레드) 1.55초입니다(LX2 1,000만 화소 2.1 → 0.96초). 남은 시간은 대부분 페이지에서 하는
+    압축 풀기(0.16초)·정규화와 불량 화소(0.39초, 화소 순서대로 고치므로 나누면 결과가 바뀜)·`noiseLevel`(0.17초)입니다.
     밝기 필터 두 개(`smoothLuma`, `smoothPlane`)의 안쪽은 펼쳐 써서 빠르게 했습니다.
+
+### RAW 워커 (`developAsync`)
+
+- `prepare()`까지는 페이지에서 하고, `NR_STRIP` 띠 하나씩 워커에 보냅니다. 띠마다 위아래 `NR_MARGIN` + 2줄을 더한 센서 데이터 복사본을
+  transfer로 보내고(`base`는 그 첫 줄), 돌리기 전 RGBA를 받아 `place()`로 씁니다. 띠 나눔이 `develop()`과 같아서 결과가 바이트 단위로 같습니다
+  (α7 ARW·LX2 RAW, 방향 1·3·6·8, node 가짜 워커와 Chrome 실제 워커 모두 확인).
+- 워커 소스는 `rawWorkerCode()`가 만듭니다. 상수(`LUT_N`, `NR_*`)를 값으로 적고 `developRows`가 부르는 함수들을 이어 붙여 함수 하나로 감쌉니다.
+  `developRows` 쪽 함수에서 새 상수나 함수를 쓰면 여기 목록에도 더해야 합니다(빠뜨리면 워커에서 ReferenceError, 그때는 페이지에서 다시 현상).
+- 워커는 사진 한 장마다 만들고 끝나면 없앱니다(워커마다 띠 작업 공간이 2,400만 화소에 약 40MB). 최대 `RAW_WORKERS_MAX`(8)개입니다.
+  16개도 2,400만 화소에서 빠르기가 같았습니다(띠가 16개뿐). 워커가 실패하거나 만들 수 없으면 페이지에서 처음부터 다시 현상합니다.
 
 ### 실제 파일로 확인한 범위
 
@@ -265,13 +301,22 @@ FilmSim 카메라 앱의 필름 색감(238종)과 Lightroom 프로필(32종)을 
 - `node --check app.js`, `node --check raw.js`로 문법 확인(`--check`는 파일 하나만 봅니다).
 - 계산만 볼 때는 node에서 `app.js`의 해당 구역을 잘라(예: `function mul3`부터 `/** Applies any film` 앞까지) `new Function`으로 꺼내고,
   `lr.js`는 `window`를 빈 객체로, `atob`은 `Buffer`로 채운 뒤 `eval`합니다.
+  워커 길(`applyLutAsync`, `developAsync`)은 `navigator`·`Worker`·`Blob`·`URL`을 가짜로 넘겨 시험합니다. 가짜 `Worker`는
+  Blob 문자열을 `new Function('self', 'postMessage', code)`로 돌려 `self.onmessage`를 얻고, 메시지는 `structuredClone`(transfer 포함)으로
+  옮겨 `setTimeout`으로 순서대로 전합니다. 워커 수, 띠 수가 나누어떨어지지 않는 높이, 같은 배열에 덮어쓰기, 중간 실패(`onerror`)를 봅니다.
 - 화면 동작은 헤드리스 Chrome으로 확인합니다. 확인용 HTML에서 `FilmSim_Web.html`을 `<iframe>`으로 띄우고,
-  iframe의 `HTMLAnchorElement.prototype.click`(다운로드 이름과 blob 주소 기록)과 `alert`를 바꾼 뒤 결과를 `<pre>`에 적습니다.
+  iframe의 `HTMLAnchorElement.prototype.click`(다운로드 이름과 blob 주소 기록)과 `alert`를 바꾼 뒤 결과를 `window.result`(문자열)에 둡니다.
   ```
-  chrome --headless=new --disable-gpu --allow-file-access-from-files --virtual-time-budget=120000 --dump-dom file:///.../test.html
+  chrome --headless=new --disable-gpu --allow-file-access-from-files --remote-debugging-port=9333 --user-data-dir=<빈 폴더> file:///.../test.html
   ```
+  - `--virtual-time-budget` + `--dump-dom`은 워커를 기다리지 않아(페이지가 한가하면 가상 시간이 건너뜀) LR 미리보기·저장·RAW 열기가
+    끝나기 전에 DOM을 내보냅니다. 그래서 node 스크립트가 `http://127.0.0.1:9333/json`에서 페이지의 `webSocketDebuggerUrl`을 받아
+    `Runtime.evaluate`(`returnByValue`)로 `window.result`가 생길 때까지 0.5초마다 읽고, 끝나면 `/json/version`의 브라우저 주소로 `Browser.close`를 보냅니다
+    (node 22 이상은 `fetch`와 `WebSocket`이 기본으로 있음). 워커를 쓰지 않는 변환 도구 시험은 예전처럼 `--dump-dom`으로 됩니다.
+  - 코어가 적은 PC는 `cmd /c start "" /affinity 5 chrome …`(CPU 0·2, 서로 다른 물리 코어)로 띄우고, 확인용 페이지 맨 앞에서
+    `Navigator.prototype.hardwareConcurrency`를 `Object.defineProperty`로 2로 바꿔 흉내 냅니다(Chrome은 묶인 코어 수를 알려 주지 않음).
   - 사진 한 장은 `DataTransfer`로 만든 `drop` 이벤트로 넣습니다. `File`·`DataTransfer`·`DragEvent`는 iframe의 것(`contentWindow.…`)으로 만들어
-    iframe의 `window`에 보냅니다. 2,400만 화소 ARW를 열고 LR 필름 하나로 저장하는 데까지는 `--virtual-time-budget=300000`으로 끝납니다.
+    iframe의 `window`에 보냅니다. 2,400만 화소 ARW는 여는 데 약 3초, LR 필름 하나로 저장하는 데 약 5초 걸립니다(8코어 16스레드).
   - 폴더는 `webkitRelativePath`를 `Object.defineProperty`로 단 `File`들을 `#folder` 입력의 `files`에 넣고 `change`를 보냅니다.
   - RAW 같은 바이너리는 `XMLHttpRequest`에 `overrideMimeType('text/plain; charset=x-user-defined')`로 읽어 `File`로 만듭니다.
   - 받은 ZIP은 blob 주소를 `fetch`해 항목, CRC, JPEG 시작·끝을 검사하고, base64로 꺼내 .NET `ZipFile`로도 풀어 봅니다.
@@ -283,7 +328,7 @@ FilmSim 카메라 앱의 필름 색감(238종)과 Lightroom 프로필(32종)을 
   - 필름 카드를 누르고 나면 `#caption`이 그 필름 이름이 될 때까지 기다립니다. 첫 클릭이나 연달아 누른 클릭은
     가끔 반영되지 않으니, 안 바뀌면 다시 누릅니다. `.film`은 목록을 다시 그리면 바뀌므로 누를 때마다 새로 찾습니다.
   - 저장하려면 먼저 필름을 골라야 합니다. `.film` 목록의 0번은 "원본"이라 1번 이후를 누릅니다.
-  - 원본 크기 RAW로 저장과 폴더 일괄 저장을 한 번에 돌리면 `--virtual-time-budget` 안에 끝나지 않아 결과가 잘립니다. 한 번에 하나씩 확인합니다.
+  - 원본 크기 RAW로 저장과 폴더 일괄 저장은 메모리를 많이 쓰니 한 번에 하나씩 확인합니다.
   - 결과 그림은 `canvas.toDataURL()`을 `<pre>`에 적어 파일로 꺼내 눈으로 봅니다.
 - 그림 비교(node·PowerShell):
   - JPEG를 픽셀로 쓰려면 PowerShell `System.Drawing.Bitmap`의 `LockBits`(24bpp, BGR 순서)로 풀어 파일로 씁니다.
@@ -301,7 +346,8 @@ FilmSim 카메라 앱의 필름 색감(238종)과 Lightroom 프로필(32종)을 
     원본 크기 RAW 현상에는 `node --max-old-space-size=4096`이 필요합니다.
   - 현상 결과는 카메라 미리보기와 비교합니다. 헤드리스 Chrome은 수십 MB짜리 RAW를 비동기로 읽으면 다 읽기 전에 `--dump-dom` 결과를 내보냅니다.
     `<script>` 안에서 동기 `XMLHttpRequest`로 읽고 바로 `CameraRaw.open(…).develop()`하면 끝까지 돌고 결과가 남습니다(20MB 파일 확인).
-    node와 결과가 같은지는 픽셀 몇 개와 해시로 비교합니다.
+    node와 결과가 같은지는 픽셀 몇 개와 해시로 비교합니다. `developAsync()`는 워커를 기다려야 하므로 위 화면 시험처럼
+    DevTools 프로토콜로 결과를 읽고, node에서는 위의 가짜 워커로 `develop()`과 해시가 같은지 봅니다.
   - 내부 함수가 필요하면 `eval` 전에 소스 문자열을 바꿔 꺼냅니다(예: `develop()` 첫 줄에서 센서 데이터를 그대로 돌려주게 함).
 - 변환 도구를 고쳤다면 Java판과 브라우저판 출력이 같은지 비교합니다(브라우저판은 `#dir` 입력의 `files`를 `Object.defineProperty`로 채우고 `change`를 보냄).
   - 도구를 고치기 전에 지금 도구로 다시 만든 결과가 저장소의 `films.js`/`lr.js`와 같은지 먼저 봅니다. 그래야 바뀐 부분만 비교할 수 있습니다.
