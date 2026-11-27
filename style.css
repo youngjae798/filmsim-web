@@ -114,6 +114,10 @@ body {
   z-index: 2;
 }
 
+/* 폴더 일괄 저장 with a finished photo in the preview: keep the photo bright, put the progress in a box at the top */
+.busy.peek { background: transparent; justify-content: flex-start; padding-top: 24px; }
+.busy.peek #busyText { background: rgba(0, 0, 0, .65); padding: 8px 14px; border-radius: 8px; }
+
 .panel {
   min-height: 0;
   display: flex;

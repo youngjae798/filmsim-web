@@ -25,7 +25,8 @@
     previewOut: null,    // ImageData the look is written into
     thumbSrc: null,      // ImageData for thumbnails (photo, or the built-in chart)
     comparing: false,
-    list: []             // films shown in the grid, in order
+    peeking: false,      // 폴더 일괄 저장 is showing its finished photos in the preview (render() keeps off)
+    list: []           // films shown in the grid, in order
   };
 
   // ---------------------------------------------------------------- look maths (FilmLook port)
@@ -490,7 +491,7 @@
     requestAnimationFrame(function () {
       queued = false;
       var src = state.previewSrc, out = state.previewOut;
-      if (!src) return;
+      if (!src || state.peeking) return;   // 폴더 일괄 저장 owns the preview; batch() draws it again when done
       if (state.comparing || !state.film) {
         vctx.putImageData(src, 0, 0);
         caption();
@@ -503,7 +504,7 @@
         paint(src.data, out.data, src.width, film, strength);
       }).then(function () {
         painting = false;
-        if (src === state.previewSrc) vctx.putImageData(out, 0, 0);
+        if (src === state.previewSrc && !state.peeking) vctx.putImageData(out, 0, 0);
         if (again) { again = false; render(); } else caption();
       });
     });
@@ -514,6 +515,7 @@
   }
 
   function caption() {
+    if (state.peeking) return;
     var c = $('caption');
     c.hidden = !state.previewSrc;
     if (state.comparing || !state.film) c.textContent = '원본';
@@ -818,7 +820,8 @@
     return safe(base + '_' + label(film) + strengthTag(film, strength)) + '.jpg';
   }
 
-  /** Puts img at full size through each film in turn; each(film, jpegBlob) gets the result (null if encoding failed). */
+  /** Puts img at full size through each film in turn; each(film, jpegBlob, i, canvas) gets the result (null if encoding
+   *  failed) and the full-size canvas holding it, which is only valid during the call. */
   async function eachFilm(img, films, strength, each) {
     var s = sizeOf(img), c = canvas(s.w, s.h);
     try {
@@ -831,7 +834,7 @@
         await paintAsync(src.data, out.data, s.w, films[i], strength);
         x.putImageData(out, 0, 0);
         var blob = await new Promise(function (r) { c.toBlob(r, 'image/jpeg', 0.92); });
-        if ((await each(films[i], blob, i)) === false) break;
+        if ((await each(films[i], blob, i, c)) === false) break;
       }
     } finally {
       c.width = c.height = 0;
@@ -946,6 +949,38 @@
 
   var PHOTO = /\.(jpe?g|png|webp|gif|bmp|avif)$/i;
 
+  /** During 폴더 일괄 저장: shows a finished full-size result (scaled like the preview) with its name in the caption. */
+  function peek(c, path, film, strength) {
+    var k = Math.min(1, PREVIEW_MAX / Math.max(c.width, c.height));
+    var w = Math.max(1, Math.round(c.width * k)), h = Math.max(1, Math.round(c.height * k));
+    state.peeking = true;
+    if (view.width !== w || view.height !== h) { view.width = w; view.height = h; }
+    vctx.imageSmoothingQuality = 'high';
+    vctx.drawImage(c, 0, 0, w, h);
+    view.hidden = false;
+    $('empty').hidden = true;
+    $('busy').classList.add('peek');   // stop dimming the stage now there is something to see
+    var cap = $('caption');
+    cap.hidden = false;
+    cap.textContent = path + ' · ' + label(film) + strengthTag(film, strength);
+  }
+
+  /** Gives the preview back to the opened photo (or the empty stage) after 폴더 일괄 저장. */
+  function unpeek() {
+    $('busy').classList.remove('peek');
+    if (!state.peeking) return;
+    state.peeking = false;
+    if (state.previewSrc) {
+      view.width = state.previewSrc.width;
+      view.height = state.previewSrc.height;
+      render();
+    } else {
+      view.hidden = true;
+      $('empty').hidden = false;
+      caption();
+    }
+  }
+
   /** Every photo in a folder (sub-folders too) through every picked film at the current strength, into one ZIP.
    *  Paths inside the ZIP follow the folder; a ZIP past ZIP_LIMIT is closed and the next one started. */
   async function batch(fileList) {
@@ -990,8 +1025,9 @@
         var dir = f.path.indexOf('/') >= 0 ? f.path.slice(0, f.path.lastIndexOf('/') + 1) : '';
         var base = f.file.name.replace(/\.[^.]+$/, '');
         try {
-          await eachFilm(img, films, strength, async function (film, blob) {
+          await eachFilm(img, films, strength, async function (film, blob, k, c) {
             if (!blob) { failed.push(f.path); return false; }
+            peek(c, f.path, film, strength);
             // a.jpg and a.png in one folder would give the same name
             var name = dir + outName(base, film, strength), n = 2;
             while (used[name.toLowerCase()]) name = dir + outName(base + ' (' + n++ + ')', film, strength);
@@ -1010,6 +1046,7 @@
       if (!cancelled) flush(true);
     } finally {
       busyOff();
+      unpeek();
       saving = false;
     }
     var msg = cancelled ? '취소했습니다.' + (zips ? ' 이미 받은 ZIP ' + zips + '개까지만 저장됐습니다.' : ' ZIP을 만들지 않았습니다.') :
