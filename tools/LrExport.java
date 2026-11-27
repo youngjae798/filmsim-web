@@ -179,14 +179,16 @@ public class LrExport {
     // Many colour tables fall off a cliff in the last grid steps toward full blue: red and green drop by up to 7 times
     // as fast as blue rises (Ricoh Positive Film at r22 g24, blue steps 29, 30, 31: red 172, 150, 94 of 255). Light
     // cyans with blue at the top of sRGB (clear skies, white things under a blue cast, blue clipped at 255) sit on that
-    // cliff, and their gentle shading comes out as hard blotches of white and deep blue. So along blue, no channel may
-    // fall faster than FALL times the rise of blue; a pair of neighbours that falls faster is pulled together evenly
-    // (their mean stays), sweeping each line until it holds. Rises and the red and green axes are left alone, and so
-    // are black-and-white tables (more than a quarter of their entries within GREY of grey), whose fall in the blues
-    // is their colour filter. tools/make-lr.html does the same sums in the same order, so both write the same bytes.
+    // cliff, and their gentle shading comes out as hard blotches of white and deep blue. So in the last FALL_STEPS steps
+    // along blue, no channel may fall faster than FALL times the rise of blue: walking up blue, a cell that falls
+    // further is lifted to that limit. Cells before those steps never move, so skies and other blues below the cliff
+    // keep their colour (pulling both neighbours together instead spread the cliff far down blue and turned skies
+    // purple). Rises and the red and green axes are left alone, and so are black-and-white tables (more than a quarter
+    // of their entries within GREY of grey), whose fall in the blues is their colour filter.
+    // tools/make-lr.html does the same sums in the same order, so both write the same bytes.
     static final double FALL = 1;
+    static final int FALL_STEPS = 3;     // blue steps 28-29, 29-30 and 30-31 of a 32-step table
     static final double GREY = 771;      // 3 of 255
-    static final int FALL_SWEEPS = 1000;
 
     static void limitFall(double[] v, int d) {
         int grey = 0;
@@ -196,20 +198,9 @@ public class LrExport {
         double lim = FALL * 65535 / (d - 1);
         for (int line = 0; line < d * d; line++)
             for (int c = 0; c < 3; c++) {
-                int q0 = line * d * 3 + c;
-                boolean moved = true;
-                for (int sweep = 0; moved && sweep < FALL_SWEEPS; sweep++) {
-                    moved = false;
-                    for (int k = 0; k < d - 1; k++) {
-                        int q = q0 + k * 3;
-                        double df = v[q + 3] - v[q];
-                        if (df < -lim - 0.01) {
-                            double ex = (-lim - df) / 2;
-                            v[q] -= ex;
-                            v[q + 3] += ex;
-                            moved = true;
-                        }
-                    }
+                for (int k = Math.max(0, d - 1 - FALL_STEPS); k < d - 1; k++) {
+                    int q = line * d * 3 + c + k * 3;
+                    if (v[q + 3] < v[q] - lim) v[q + 3] = v[q] - lim;
                 }
             }
     }
