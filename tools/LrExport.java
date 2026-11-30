@@ -32,7 +32,7 @@ public class LrExport {
     // tools/make-lr.html has the same lists.
     static final List<String> BRAND_ORDER = Arrays.asList("Leica", "Ricoh", "Fujifilm", "Kodak");
     static final List<String> FILE_ORDER = Arrays.asList("Ricoh/ricoh-positive.xmp", "Ricoh/ricoh-vivid.xmp", "Ricoh/ricoh-negative.xmp",
-            "Fujifilm/provia.xmp", "Fujifilm/velvia.xmp", "Fujifilm/reala-ace.xmp", "Fujifilm/cc.xmp");
+            "Fujifilm/provia.xmp", "Fujifilm/velvia.xmp", "Fujifilm/reala-ace.xmp", "Fujifilm/pro-neg-hi.xmp", "Fujifilm/cc.xmp");
 
     static int rank(String path) {
         int i = BRAND_ORDER.indexOf(path.substring(0, path.indexOf('/')));

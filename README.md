@@ -35,26 +35,32 @@
 
 키보드: ← → 로 필름 이동(여러 장을 골랐을 때는 고른 필름끼리 이동), 스페이스바를 누르고 있는 동안 원본 보기.
 
-## 파일
+## RAW 열기
 
-| 파일 | 내용 |
-| --- | --- |
-| `FilmSim_Web.html` | 페이지 |
-| `style.css` | 화면 꾸밈 |
-| `app.js` | 사진 열기, 필름 적용, 저장 |
-| `raw.js` | RAW 현상(Sony ARW, Panasonic RAW) |
-| `films.js` | 필름 238종의 톤 커브와 색 행렬 (`sonyalpha-film/app/assets`에서 생성) |
-| `lr.js` | Lightroom 프로필 32종의 3D 색 표 (`LR` 폴더에서 생성) |
-| `SPEKTRAFILM_LICENSE.txt` | Spektrafilm 필름의 라이선스 (CC BY-SA 4.0) |
-| `assets/` | 앱의 필름 원본 데이터 (`sonyalpha-film/app/assets` 복사본: `films.txt`, `films/*.bin`). 변환 도구의 입력 |
-| `tools/make-films.html` | `assets`로 `films.js`를 만드는 변환 도구, 브라우저용 (Java 필요 없음) |
-| `tools/WebExport.java` | 같은 변환 도구의 Java 버전 (Java 11 이상) |
-| `tools/make-films.bat` | Java 버전을 더블클릭으로 실행 (Windows) |
-| `LR/` | Lightroom 프로필 원본 (`<브랜드>/*.xmp`, 목록은 `LR/README.md`). `lr.js` 변환 도구의 입력 |
-| `tools/make-lr.html` | `LR`로 `lr.js`를 만드는 변환 도구, 브라우저용 |
-| `tools/LrExport.java`, `tools/make-lr.bat` | 같은 변환 도구의 Java 버전과 더블클릭 실행 파일 |
+Sony 카메라의 `.arw` 파일이나 Panasonic 카메라의 `.raw` 파일을 넣으면 `raw.js`가 브라우저 안에서 직접 현상합니다(2,400만 화소에 1.5~5초, 아래 "속도"). 원본 크기로 저장됩니다.
 
-`assets/`, `LR/`, `tools/`는 필름 목록을 바꿀 때만 씁니다. 사진에 색감을 입히는 데는 필요 없습니다.
+- 압축 방식: Sony는 손실 압축, 무손실 압축, 비압축 모두 읽습니다.
+  다만 α7 IV 등에서 무손실 압축 **M·S 크기**로 찍은 파일은 원본 데이터를 읽지 못해, 파일 속 미리보기 JPEG(같은 크기)로 열고 그렇다고 알려 줍니다.
+  Panasonic은 비압축 `.raw`(DMC-LX2 등)만 읽습니다. 압축된 `.raw`와 `.rw2`는 열지 못합니다.
+- 화이트밸런스는 촬영할 때 카메라 값을 씁니다.
+- 밝기와 대비는 파일에 들어 있는 카메라 JPEG 미리보기에 맞춥니다. 그래서 카메라 JPEG와 비슷한 밝기로 나옵니다.
+  미리보기가 없는 파일(Panasonic `.raw`)은 톤 커브 없이 sRGB로만 바꾸므로 카메라 JPEG보다 대비가 약해 보일 수 있습니다.
+- Sony 카메라에서 크리에이티브 스타일을 **표준(Standard)이 아닌 것**(흑백, 비비드, 딥 등)으로 찍었거나 대비를 바꿨다면,
+  미리보기도 그 스타일로 저장되어 있으므로 미리보기 대신 **표준 스타일 톤 커브**로 현상합니다(흑백으로 찍어도 컬러로 나옴).
+  이 커브는 α7(ILCE-7)의 표준 스타일 사진 한 장에서 잰 것이라, 다른 기종에서는 카메라 JPEG와 밝기가 조금 다를 수 있습니다.
+- 색은 기종별 색 행렬(Adobe DNG Converter 값)로 바꿉니다. `raw.js`의 `CAMERAS` 목록에 없는 기종은 α7 IV 값을 쓰므로 색이 조금 다를 수 있습니다.
+- 노이즈를 줄입니다. 불량 화소(검거나 하얀 점)를 고치고, 밝기 입자와 색 얼룩을 고운 것부터 하늘의 굵은 얼룩까지 가장자리는 남기고 부드럽게 합니다.
+  얼마나 줄일지는 사진마다 잰 노이즈 양으로 정하므로, 노이즈가 적은 사진은 거의 그대로 나옵니다.
+- 렌즈 왜곡·주변부 보정, 선명도 처리는 하지 않습니다. 카메라 JPEG보다 화각이 조금 넓게 보일 수 있습니다.
+- 사진 크기는 카메라 JPEG와 같게 자릅니다(예: α7 IV 7008×4672).
+- RAW 데이터를 읽지 못하면 파일에 들어 있는 가장 큰 미리보기 JPEG로 열고, 그렇다고 알려 줍니다.
+- 원본 크기 그대로 다루므로 메모리를 많이 씁니다(2,400만 화소에 약 300MB, 현상하는 동안은 코어마다 약 40MB 더). 휴대폰에서는 실패할 수 있습니다.
+
+## 참고
+
+- HEIC와 다른 RAW(CR3, NEF, RW2 등)는 열지 못합니다. JPG나 PNG로 바꿔서 여세요.
+- 저장한 JPEG에는 EXIF(촬영 날짜, 위치, 카메라 정보)가 들어가지 않습니다. 세로 사진의 방향은 맞게 저장됩니다.
+- 아주 큰 사진은 휴대폰 브라우저에서 저장에 실패할 수 있습니다. iPhone Safari는 약 1,670만 화소까지만 다룹니다.
 
 ## 색 계산
 
@@ -128,27 +134,6 @@ Lightroom 프로필은 색마다 따로 움직일 수 있어 필름 특유의 �
 | 밝기마다 다른 색(하이라이트는 노랗게, 그림자는 파랗게) | ❌ | ✅ |
 | 채도 높은 색만 누르기 | ❌ | ✅ |
 
-## RAW 열기
-
-Sony 카메라의 `.arw` 파일이나 Panasonic 카메라의 `.raw` 파일을 넣으면 `raw.js`가 브라우저 안에서 직접 현상합니다(2,400만 화소에 1.5~5초, 아래 "속도"). 원본 크기로 저장됩니다.
-
-- 압축 방식: Sony는 손실 압축, 무손실 압축, 비압축 모두 읽습니다.
-  다만 α7 IV 등에서 무손실 압축 **M·S 크기**로 찍은 파일은 원본 데이터를 읽지 못해, 파일 속 미리보기 JPEG(같은 크기)로 열고 그렇다고 알려 줍니다.
-  Panasonic은 비압축 `.raw`(DMC-LX2 등)만 읽습니다. 압축된 `.raw`와 `.rw2`는 열지 못합니다.
-- 화이트밸런스는 촬영할 때 카메라 값을 씁니다.
-- 밝기와 대비는 파일에 들어 있는 카메라 JPEG 미리보기에 맞춥니다. 그래서 카메라 JPEG와 비슷한 밝기로 나옵니다.
-  미리보기가 없는 파일(Panasonic `.raw`)은 톤 커브 없이 sRGB로만 바꾸므로 카메라 JPEG보다 대비가 약해 보일 수 있습니다.
-- Sony 카메라에서 크리에이티브 스타일을 **표준(Standard)이 아닌 것**(흑백, 비비드, 딥 등)으로 찍었거나 대비를 바꿨다면,
-  미리보기도 그 스타일로 저장되어 있으므로 미리보기 대신 **표준 스타일 톤 커브**로 현상합니다(흑백으로 찍어도 컬러로 나옴).
-  이 커브는 α7(ILCE-7)의 표준 스타일 사진 한 장에서 잰 것이라, 다른 기종에서는 카메라 JPEG와 밝기가 조금 다를 수 있습니다.
-- 색은 기종별 색 행렬(Adobe DNG Converter 값)로 바꿉니다. `raw.js`의 `CAMERAS` 목록에 없는 기종은 α7 IV 값을 쓰므로 색이 조금 다를 수 있습니다.
-- 노이즈를 줄입니다. 불량 화소(검거나 하얀 점)를 고치고, 밝기 입자와 색 얼룩을 고운 것부터 하늘의 굵은 얼룩까지 가장자리는 남기고 부드럽게 합니다.
-  얼마나 줄일지는 사진마다 잰 노이즈 양으로 정하므로, 노이즈가 적은 사진은 거의 그대로 나옵니다.
-- 렌즈 왜곡·주변부 보정, 선명도 처리는 하지 않습니다. 카메라 JPEG보다 화각이 조금 넓게 보일 수 있습니다.
-- 사진 크기는 카메라 JPEG와 같게 자릅니다(예: α7 IV 7008×4672).
-- RAW 데이터를 읽지 못하면 파일에 들어 있는 가장 큰 미리보기 JPEG로 열고, 그렇다고 알려 줍니다.
-- 원본 크기 그대로 다루므로 메모리를 많이 씁니다(2,400만 화소에 약 300MB, 현상하는 동안은 코어마다 약 40MB 더). 휴대폰에서는 실패할 수 있습니다.
-
 ## 속도
 
 무거운 계산 두 가지(Lightroom 프로필 입히기, RAW 현상)는 사진을 띠로 나눠 CPU 코어 여러 개로 함께 합니다.
@@ -164,11 +149,25 @@ Sony 카메라의 `.arw` 파일이나 Panasonic 카메라의 `.raw` 파일을 �
 미리보기 크기(긴 변 1800)에서는 Lightroom 프로필이 한 코어로 1~2초, 8코어에서 0.6초 정도에 바뀝니다.
 RAW 현상 중 압축 풀기·불량 화소 고치기 같은 일부는 나눌 수 없어서 코어가 많아도 0.7초 정도는 남습니다.
 
-## 참고
+## 파일
 
-- HEIC와 다른 RAW(CR3, NEF, RW2 등)는 열지 못합니다. JPG나 PNG로 바꿔서 여세요.
-- 저장한 JPEG에는 EXIF(촬영 날짜, 위치, 카메라 정보)가 들어가지 않습니다. 세로 사진의 방향은 맞게 저장됩니다.
-- 아주 큰 사진은 휴대폰 브라우저에서 저장에 실패할 수 있습니다. iPhone Safari는 약 1,670만 화소까지만 다룹니다.
+| 파일 | 내용 |
+| --- | --- |
+| `FilmSim_Web.html` | 페이지 |
+| `style.css` | 화면 꾸밈 |
+| `app.js` | 사진 열기, 필름 적용, 저장 |
+| `raw.js` | RAW 현상(Sony ARW, Panasonic RAW) |
+| `films.js` | 필름 238종의 톤 커브와 색 행렬 (`sonyalpha-film/app/assets`에서 생성) |
+| `lr.js` | Lightroom 프로필 32종의 3D 색 표 (`LR` 폴더에서 생성) |
+| `SPEKTRAFILM_LICENSE.txt` | Spektrafilm 필름의 라이선스 (CC BY-SA 4.0) |
+| `assets/` | 앱의 필름 원본 데이터 (`sonyalpha-film/app/assets` 복사본: `films.txt`, `films/*.bin`). 변환 도구의 입력 |
+| `tools/make-films.html` | `assets`로 `films.js`를 만드는 변환 도구, 브라우저용 (Java 필요 없음) |
+| `tools/WebExport.java`, `tools/make-films.bat` | 같은 변환 도구의 Java 버전(Java 11 이상)과 더블클릭 실행 파일(Windows) |
+| `LR/` | Lightroom 프로필 원본 (`<브랜드>/*.xmp`, 목록은 `LR/README.md`). `lr.js` 변환 도구의 입력 |
+| `tools/make-lr.html` | `LR`로 `lr.js`를 만드는 변환 도구, 브라우저용 |
+| `tools/LrExport.java`, `tools/make-lr.bat` | 같은 변환 도구의 Java 버전(Java 11 이상)과 더블클릭 실행 파일(Windows) |
+
+`assets/`, `LR/`, `tools/`는 필름 목록을 바꿀 때만 씁니다. 사진에 색감을 입히는 데는 필요 없습니다.
 
 ## 필름 목록이 바뀌었을 때 films.js 다시 만들기
 
@@ -193,16 +192,22 @@ Java 8 이하에서는 동작하지 않습니다(`java -version`으로 확인). 
 ## Lightroom 프로필이 바뀌었을 때 lr.js 다시 만들기
 
 `LR/<브랜드>/*.xmp`를 모두 읽어 `lr.js` 하나로 묶습니다. 브랜드는 `LR_` + 폴더 이름(예: `LR_Leica`)이고, 이름은 프로필 이름에서 앞의 브랜드 이름을 뺀 것입니다.
-목록 순서는 Leica, Ricoh, Fujifilm, Kodak이고 그 밖의 브랜드는 뒤에 이름순으로 붙습니다.
-브랜드 안에서는 파일 이름순이고, Ricoh는 Positive Film, Vivid, Negative Film이, Fujifilm은 PROVIA, Velvia, REALA ACE, CLASSIC CHROME이 맨 앞에 옵니다.
-바꾸려면 두 도구의 `BRAND_ORDER`(브랜드 순서)와 `FILE_ORDER`(브랜드 안에서 앞에 둘 파일)를 함께 고칩니다.
-
-프로필을 더하려면 `.xmp`를 브랜드 폴더에 넣고 아래 중 하나를 실행합니다. 두 방법은 똑같은 `lr.js`를 만듭니다.
 RGB 표가 들어 있는 Look 프로필(ProPhoto RGB, 감마 1.8)만 읽을 수 있습니다. 두 도구 모두 표를 손질해서 씁니다(위 "Lightroom 프로필" 참고).
-새 브랜드 폴더를 더했다면 화면의 칩 순서를 정하는 `app.js`의 `BRAND_ORDER`에도 넣습니다.
+아래 두 방법은 똑같은 `lr.js`를 만듭니다.
 
 - 브라우저: `tools/make-lr.html`을 열고 `LR` 폴더를 고른 뒤 **lr.js 저장**을 누르고, 받은 파일로 `lr.js`를 바꿔 넣습니다.
 - Java 11 이상: Windows는 `tools/make-lr.bat` 더블클릭, 어느 OS든 이 폴더에서 `java tools/LrExport.java LR lr.js`
+
+**프로필 더하기**: `.xmp`를 브랜드 폴더에 넣고 위 방법으로 `lr.js`를 다시 만든 뒤, `LR/README.md`의 목록에도 더합니다.
+새 브랜드 폴더를 더했다면 화면의 칩 순서를 정하는 `app.js`의 `BRAND_ORDER`에도 넣습니다.
+
+**순서**: 브랜드는 Leica, Ricoh, Fujifilm, Kodak 순이고 그 밖의 브랜드는 뒤에 이름순으로 붙습니다.
+브랜드 안에서는 파일 이름순이되, 다음 프로필이 맨 앞에 옵니다.
+
+- Ricoh: Positive Film, Vivid, Negative Film
+- Fujifilm: PROVIA, Velvia, REALA ACE, PRO Neg. Hi, CLASSIC CHROME
+
+바꾸려면 두 도구의 `BRAND_ORDER`(브랜드 순서)와 `FILE_ORDER`(브랜드 안에서 앞에 둘 파일)를 함께 고칩니다.
 
 ## 출처
 
