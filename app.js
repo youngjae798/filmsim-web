@@ -17,6 +17,7 @@
     picked: [],          // films that 저장 writes, in the order they were picked
     multi: false,        // "여러 장 선택" on: a plain click adds/removes like Ctrl+click (for touch screens)
     strength: 100,
+    adj: null,           // Lightroom panel and tone curve (Lightroom looks only), set up by adjZero() below
     brand: ALL,
     query: '',
     image: null,         // decoded full-size image (EXIF orientation applied by the browser)
@@ -179,31 +180,248 @@
       guardW = new Float64Array(256);
       for (var i = 0; i < 256; i++) guardW[i] = i > 3 * GUARD_SIGMA ? 0 : Math.exp(-(i / GUARD_SIGMA) * (i / GUARD_SIGMA));
     }
+    adjCurves();
     return { M: TO_PRO, N: TO_SRGB, G: toGamma, F: fromGamma, S: toSrgb8, L: lin8, GW: guardW,
-      R: GUARD_R, gain: GUARD_GAIN, n: LUT_N, strip: GUARD_STRIP };
+      R: GUARD_R, gain: GUARD_GAIN, n: LUT_N, strip: GUARD_STRIP, E: adjEnc, D: adjDec, PY: ADJ_PY };
   }
 
-  /** lutBase() with the film's table, its size and the strength (0..2). */
-  function lutContext(film, strength) {
-    var c = lutBase();
+  /** lutBase() with the film's table, its size, the strength (0..2) and the Lightroom panel (adj may be left out). */
+  function lutContext(film, strength, adj) {
+    var c = lutBase(), on = adjActive(adj);
     c.T = lutOf(film);
     c.d = film.d;
     c.a = strengthOf(film, strength) / 100;
+    c.on = on;
+    c.WB = on ? wbGains(adj) : null;
+    c.Y = on ? adjTone(adj) : null;
+    c.col = on && (adj.vibrance !== 0 || adj.saturation !== 0);
+    c.v = c.col ? adj.vibrance / 100 : 0;
+    c.u = c.col ? adj.saturation / 100 : 0;
+    c.C = on ? curveTables(adj.curve) : null;
     return c;
   }
 
   /** src and dst are RGBA byte arrays w pixels wide (may be the same one). */
-  function applyLut(src, dst, w, film, strength) {
+  function applyLut(src, dst, w, film, strength, adj) {
     var h = src.length / 4 / w;
-    lutRows(src, dst, w, h, 0, h, lutContext(film, strength));
+    lutRows(src, dst, w, h, 0, h, lutContext(film, strength, adj));
+  }
+
+  // The Lightroom panel (색온도 … 채도) and the tone curve, as on the "Lightroom 프로필 색 변환 원리" page: Lightroom
+  // looks only, after the strength blend, on linear ProPhoto, before sRGB, in Lightroom's order. White balance: channel
+  // gains that keep grey's luminance. Exposure and five tone curves shape the luminance on a perceptual scale
+  // (Y^(1/2.2)) and scale all three channels alike, so hues stay. Vibrance and saturation push the channels away from
+  // the luminance, vibrance less for colours already saturated. Last, the point curves (RGB, then each channel) on the
+  // channels encoded with the sRGB curve. All at 0 and straight curves: the step is skipped, the look is as without it.
+  var ADJ_KEYS = ['temp', 'tint', 'exposure', 'contrast', 'highlights', 'shadows', 'whites', 'blacks', 'vibrance', 'saturation'];
+  var ADJ_NAMES = { temp: '색온도', tint: '색조', exposure: '노출', contrast: '대비', highlights: '밝은 영역',
+    shadows: '어두운 영역', whites: '흰색 계열', blacks: '검정 계열', vibrance: '생동감', saturation: '채도' };
+  var TONE_KEYS = ['exposure', 'contrast', 'highlights', 'shadows', 'whites', 'blacks'];
+  var CURVE_CH = ['rgb', 'r', 'g', 'b'];
+  var CURVE_PRESET = {   // 0..255; med and strong are Lightroom's point curves of the same names
+    med: [[0, 0], [32, 22], [64, 56], [128, 128], [192, 196], [255, 255]],
+    strong: [[0, 0], [32, 16], [64, 50], [128, 128], [192, 202], [255, 255]],
+    invMed: [[0, 0], [32, 42], [64, 72], [128, 128], [192, 188], [255, 255]],      // med mirrored about the diagonal
+    invStrong: [[0, 0], [32, 48], [64, 78], [128, 128], [192, 182], [255, 255]],   // strong mirrored about the diagonal
+    s: [[0, 0], [64, 40], [128, 128], [192, 216], [255, 255]],      // S: shadows down, highlights up (more contrast)
+    invS: [[0, 0], [64, 88], [128, 128], [192, 168], [255, 255]]    // inverse S: shadows up, highlights down (less)
+  };
+  var CURVE_N = 4096;    // samples of a point curve
+  var ADJ_G = 2.2, ADJ_MID = Math.pow(0.18, 1 / ADJ_G);
+  var ADJ_PY = [PRO_XYZ[3], PRO_XYZ[4], PRO_XYZ[5]];   // luminance of linear ProPhoto
+  var adjEnc = null, adjDec = null, toneKey = '', toneY = null, curveKey = '', curveT = null;
+
+  /** Every slider at 0 and straight curves. */
+  function adjZero() {
+    var o = { curve: {} };
+    ADJ_KEYS.forEach(function (k) { o[k] = 0; });
+    CURVE_CH.forEach(function (c) { o.curve[c] = [[0, 0], [1, 1]]; });
+    return o;
+  }
+
+  function isLinear(p) { return p.length === 2 && p[0][0] === 0 && p[0][1] === 0 && p[1][0] === 1 && p[1][1] === 1; }
+
+  function curveActive(curve) {
+    return !!curve && CURVE_CH.some(function (c) { return !isLinear(curve[c]); });
+  }
+
+  function slidersActive(adj) {
+    return !!adj && ADJ_KEYS.some(function (k) { return adj[k] !== 0; });
+  }
+
+  function adjActive(adj) {
+    return slidersActive(adj) || !!adj && curveActive(adj.curve);
+  }
+
+  /** The perceptual encode/decode tables x^(1/2.2) and x^2.2, made on first use. */
+  function adjCurves() {
+    if (adjEnc) return;
+    adjEnc = new Float64Array(LUT_N + 1);
+    adjDec = new Float64Array(LUT_N + 1);
+    for (var i = 0; i <= LUT_N; i++) {
+      var x = i / LUT_N;
+      adjEnc[i] = Math.pow(x, 1 / ADJ_G);
+      adjDec[i] = Math.pow(x, ADJ_G);
+    }
+  }
+
+  /** Contrast, highlights, shadows, whites and blacks on the perceptual luminance l (0..1). Black and white stay put
+   *  (but whites up pushes the top to 1, blacks down the bottom to 0). */
+  function toneCurve(adj, l) {
+    var c = adj.contrast / 100, h = adj.highlights / 100, s = adj.shadows / 100, w = adj.whites / 100, k = adj.blacks / 100;
+    l = l + c * 1.8 * (l - ADJ_MID) * l * (1 - l);
+    l = l + h * 0.8 * l * l * (1 - l);
+    l = l + s * 0.8 * l * (1 - l) * (1 - l);
+    l = l + w * 0.95 * Math.pow(l, 4) * (1 - l);
+    if (w > 0) l += w * 0.03 * Math.pow(l, 6);
+    l = clamp01(l);
+    l = l + k * 0.95 * l * Math.pow(1 - l, 4);
+    if (k < 0) l -= -k * 0.03 * Math.pow(1 - l, 6);
+    return clamp01(l);
+  }
+
+  /** The luminance curve Y -> Y' (LUT_N + 1 entries: exposure, then the five tone curves), or null when those six
+   *  sliders are all 0. The last one is kept, so the same settings give the same array (the workers get it only when
+   *  it changes). */
+  function adjTone(adj) {
+    if (!TONE_KEYS.some(function (k) { return adj[k] !== 0; })) return null;
+    var key = TONE_KEYS.map(function (k) { return adj[k]; }).join('|');
+    if (key !== toneKey) {
+      var ev = Math.pow(2, adj.exposure);
+      toneY = new Float64Array(LUT_N + 1);
+      for (var i = 0; i <= LUT_N; i++) {
+        var x = i / LUT_N * ev;
+        toneY[i] = Math.pow(toneCurve(adj, x >= 1 ? 1 : Math.pow(x, 1 / ADJ_G)), ADJ_G);
+      }
+      toneKey = key;
+    }
+    return toneY;
+  }
+
+  /** White-balance gains for R, G, B that keep grey's luminance, or null with temperature and tint at 0. */
+  function wbGains(adj) {
+    if (adj.temp === 0 && adj.tint === 0) return null;
+    var t = adj.temp / 100, n = adj.tint / 100, P = ADJ_PY;
+    var g0 = Math.pow(2, 0.4 * t + 0.15 * n), g1 = Math.pow(2, -0.3 * n), g2 = Math.pow(2, -0.4 * t + 0.15 * n);
+    var gy = P[0] * g0 + P[1] * g1 + P[2] * g2;
+    return [g0 / gy, g1 / gy, g2 / gy];
+  }
+
+  /** Monotone cubic (Fritsch-Carlson) through points [[x, y], ...] sorted by x; flat outside the end points. */
+  function spline(p) {
+    var n = p.length, xs = p.map(function (q) { return q[0]; }), ys = p.map(function (q) { return q[1]; }), m = [], t = [], k;
+    for (k = 0; k < n - 1; k++) m[k] = (ys[k + 1] - ys[k]) / (xs[k + 1] - xs[k]);
+    t[0] = m[0]; t[n - 1] = m[n - 2];
+    for (k = 1; k < n - 1; k++) t[k] = m[k - 1] * m[k] <= 0 ? 0 : (m[k - 1] + m[k]) / 2;
+    for (k = 0; k < n - 1; k++) {
+      if (m[k] === 0) { t[k] = 0; t[k + 1] = 0; continue; }
+      var a = t[k] / m[k], b = t[k + 1] / m[k], h = a * a + b * b;
+      if (h > 9) { var tau = 3 / Math.sqrt(h); t[k] = tau * a * m[k]; t[k + 1] = tau * b * m[k]; }
+    }
+    return function (x) {
+      if (x <= xs[0]) return ys[0];
+      if (x >= xs[n - 1]) return ys[n - 1];
+      var j = 0;
+      while (x > xs[j + 1]) j++;
+      var hh = xs[j + 1] - xs[j], s = (x - xs[j]) / hh, s2 = s * s, s3 = s2 * s;
+      return (2 * s3 - 3 * s2 + 1) * ys[j] + (s3 - 2 * s2 + s) * hh * t[j] + (3 * s2 - 2 * s3) * ys[j + 1] + (s3 - s2) * hh * t[j + 1];
+    };
+  }
+
+  function sampleCurve(p) {
+    var f = spline(p), o = new Float64Array(CURVE_N + 1);
+    for (var i = 0; i <= CURVE_N; i++) o[i] = clamp01(f(i / CURVE_N));
+    return o;
+  }
+
+  function lerpCurve(a, e) {
+    var x = e * CURVE_N, i = x | 0;
+    return i >= CURVE_N ? a[CURVE_N] : a[i] + (x - i) * (a[i + 1] - a[i]);
+  }
+
+  function srgbEnc(x) { return x <= 0.0031308 ? 12.92 * x : 1.055 * Math.pow(x, 1 / 2.4) - 0.055; }
+  function srgbDec(e) { return e <= 0.04045 ? e / 12.92 : Math.pow((e + 0.055) / 1.055, 2.4); }
+
+  /** Linear -> linear tables (LUT_N + 1 entries) for R, G, B: the RGB curve, then the channel's own, on the sRGB-encoded
+   *  value. null when every curve is straight, and null in place of a channel whose curves are both straight. The last
+   *  one is kept, like adjTone(). */
+  function curveTables(curve) {
+    if (!curveActive(curve)) return null;
+    var key = JSON.stringify(curve);
+    if (key !== curveKey) {
+      var M = isLinear(curve.rgb) ? null : sampleCurve(curve.rgb);
+      curveT = ['r', 'g', 'b'].map(function (ch) {
+        var Cc = isLinear(curve[ch]) ? null : sampleCurve(curve[ch]);
+        if (!M && !Cc) return null;
+        var T = new Float64Array(LUT_N + 1);
+        for (var i = 0; i <= LUT_N; i++) {
+          var e = srgbEnc(i / LUT_N);
+          if (M) e = lerpCurve(M, e);
+          if (Cc) e = lerpCurve(Cc, e);
+          T[i] = srgbDec(e);
+        }
+        return T;
+      });
+      curveKey = key;
+    }
+    return curveT;
+  }
+
+  /** px = linear ProPhoto (r, g, b), through the Lightroom panel and the tone curve in place, clipped to 0..1. Uses
+   *  nothing from outside but clamp01 (and from c: WB gains or null, Y tone table or null, col with v vibrance and
+   *  u saturation (-1..1), C curve tables or null, E/D perceptual tables, PY luminance, n table size). */
+  function adjustPixel(px, c) {
+    var r = px[0], g = px[1], b = px[2], N = c.n, P = c.PY, W = c.WB, Y = c.Y, C = c.C;
+    if (W) { r *= W[0]; g *= W[1]; b *= W[2]; }
+    if (Y) {
+      var y = P[0] * r + P[1] * g + P[2] * b;
+      if (y > 1e-7) {
+        var x = (y < 1 ? y : 1) * N, i = x | 0;
+        if (i >= N) i = N - 1;
+        var t = (Y[i] + (x - i) * (Y[i + 1] - Y[i])) / y;
+        r *= t; g *= t; b *= t;
+      }
+    }
+    r = clamp01(r); g = clamp01(g); b = clamp01(b);
+    if (c.col) {
+      var v = c.v, E = c.E, D = c.D;
+      var e0 = E[(r * N + 0.5) | 0], e1 = E[(g * N + 0.5) | 0], e2 = E[(b * N + 0.5) | 0];
+      var mx = Math.max(e0, e1, e2), mn = Math.min(e0, e1, e2), s = mx > 0 ? (mx - mn) / mx : 0;
+      var f = (v > 0 ? 1 + 0.6 * v * (1 - s) : 1 + 0.9 * v) * (1 + c.u), yl = P[0] * e0 + P[1] * e1 + P[2] * e2;
+      r = D[(clamp01(yl + f * (e0 - yl)) * N + 0.5) | 0];
+      g = D[(clamp01(yl + f * (e1 - yl)) * N + 0.5) | 0];
+      b = D[(clamp01(yl + f * (e2 - yl)) * N + 0.5) | 0];
+    }
+    if (C) {
+      if (C[0]) r = C[0][(r * N + 0.5) | 0];
+      if (C[1]) g = C[1][(g * N + 0.5) | 0];
+      if (C[2]) b = C[2][(b * N + 0.5) | 0];
+    }
+    px[0] = r; px[1] = g; px[2] = b;
+  }
+
+  /** "+20", "-15", exposure "+0.50" */
+  function fmtAdj(k, v) {
+    return (v > 0 ? '+' : '') + (k === 'exposure' ? v.toFixed(2) : String(v));
+  }
+
+  /** " 대비+20 노출+0.50 톤커브" when adj changes a Lightroom film, for names and captions. */
+  function adjTag(film, adj) {
+    if (!film || !film.t || !adjActive(adj)) return '';
+    var parts = ADJ_KEYS.filter(function (k) { return adj[k] !== 0; }).map(function (k) {
+      return ADJ_NAMES[k].replace(/ /g, '') + fmtAdj(k, adj[k]);
+    });
+    if (curveActive(adj.curve)) parts.push('톤커브');
+    return ' ' + parts.join(' ');
   }
 
   /** The look (with the guard) for rows y0..y1-1 of a photo w x h. src holds the photo's rows from max(0, y0 - c.R)
    *  on (at least up to y1 + c.R), dst gets rows y0..y1-1 from its start; both RGBA. With y0 = 0 they may be the
-   *  same array. Uses nothing from outside but clamp01 and lookup, so it also runs in a worker (see lutWorker). */
+   *  same array. Uses nothing from outside but clamp01, lookup and adjustPixel, so it also runs in a worker (see
+   *  lutWorker). */
   function lutRows(src, dst, w, h, y0, y1, c) {
     var T = c.T, d = c.d, a = c.a, M = c.M, N = c.N, G = c.G, F = c.F, S = c.S, L = c.L, GW = c.GW, R = c.R;
-    var GAIN = c.gain, LUT_N = c.n, STRIP = c.strip;
+    var GAIN = c.gain, LUT_N = c.n, STRIP = c.strip, ADJ = c.on, px = new Float64Array(3);
     var base = Math.max(0, y0 - R), rows = STRIP + 2 * R;
     // the photo's pixels (8-bit, then in the table's space) for this strip and its margins; the 8-bit rows are kept
     // because dst may be src, so rows above the strip are already overwritten
@@ -277,6 +495,7 @@
           r = F[(clamp01(r + a * (or - r)) * LUT_N + 0.5) | 0];
           g = F[(clamp01(g + a * (og - g)) * LUT_N + 0.5) | 0];
           b = F[(clamp01(b + a * (ob - b)) * LUT_N + 0.5) | 0];
+          if (ADJ) { px[0] = r; px[1] = g; px[2] = b; adjustPixel(px, c); r = px[0]; g = px[1]; b = px[2]; }
           p = ((y - y0) * w + x) * 4;
           dst[p] = S[(clamp01(N[0] * r + N[1] * g + N[2] * b) * LUT_N + 0.5) | 0];
           dst[p + 1] = S[(clamp01(N[3] * r + N[4] * g + N[5] * b) * LUT_N + 0.5) | 0];
@@ -293,14 +512,18 @@
   // Pages opened as file:// may not load a worker from a file, so the worker is made from this file's own functions
   // through a Blob; where that fails the look runs here as before.
 
-  /** The worker's message handler: {base} once, then {T?, d, a, w, h, y0, y1, src} for each band. */
+  /** The worker's message handler: {base} once, then {T?, Y?, C?, d, a, on, WB, col, v, u, w, h, y0, y1, src} for
+   *  each band (T, Y and C only when they change; Y and C may be null). */
   function lutWorker(e) {
     var m = e.data, me = lutWorker;
     if (m.base) me.base = m.base;
     if (m.T) me.T = m.T;
+    if ('Y' in m) me.Y = m.Y;
+    if ('C' in m) me.C = m.C;
     if (!m.src) return;
     var c = me.base, dst = new Uint8ClampedArray((m.y1 - m.y0) * m.w * 4);
     c.T = me.T; c.d = m.d; c.a = m.a;
+    c.on = m.on; c.WB = m.WB; c.col = m.col; c.v = m.v; c.u = m.u; c.Y = me.Y || null; c.C = me.C || null;
     lutRows(new Uint8ClampedArray(m.src), dst, m.w, m.h, m.y0, m.y1, c);
     postMessage({ dst: dst.buffer }, [dst.buffer]);
   }
@@ -314,11 +537,11 @@
     var n = Math.min(LUT_WORKERS_MAX, navigator.hardwareConcurrency || 4), list = [];
     if (n < 2 || typeof Worker === 'undefined' || typeof Blob === 'undefined') return false;
     try {
-      var code = "(function () {\n'use strict';\n" + [clamp01, lookup, lutRows, lutWorker].join('\n\n') +
+      var code = "(function () {\n'use strict';\n" + [clamp01, lookup, adjustPixel, lutRows, lutWorker].join('\n\n') +
         '\nself.onmessage = lutWorker;\n})();\n';
       var url = URL.createObjectURL(new Blob([code], { type: 'text/javascript' })), base = lutBase();
       for (var i = 0; i < n; i++) {
-        var wk = { worker: new Worker(url), T: null, done: null };
+        var wk = { worker: new Worker(url), T: null, Y: null, C: null, done: null };
         wk.worker.onmessage = lutReply(wk, false);
         wk.worker.onerror = lutReply(wk, true);
         wk.worker.postMessage({ base: base });
@@ -349,14 +572,14 @@
   var lutQueue = Promise.resolve();
 
   /** applyLut on the workers; resolves when dst is written. One photo at a time (later calls wait). */
-  function applyLutAsync(src, dst, w, film, strength) {
-    var run = lutQueue.then(function () { return lutBands(src, dst, w, film, strength); });
+  function applyLutAsync(src, dst, w, film, strength, adj) {
+    var run = lutQueue.then(function () { return lutBands(src, dst, w, film, strength, adj); });
     lutQueue = run.catch(function () {});
     return run;
   }
 
-  function lutBands(src, dst, w, film, strength) {
-    var h = src.length / 4 / w, c = lutContext(film, strength), pool = lutPool();
+  function lutBands(src, dst, w, film, strength, adj) {
+    var h = src.length / 4 / w, c = lutContext(film, strength, adj), pool = lutPool();
     if (!pool || h < 2 * GUARD_STRIP) { lutRows(src, dst, w, h, 0, h, c); return Promise.resolve(); }
     // a few bands per worker so they finish close together; whole strips, so the strips are those of lutRows
     var rows = Math.ceil(h / GUARD_STRIP / (pool.length * 3)) * GUARD_STRIP, total = Math.ceil(h / rows);
@@ -366,8 +589,10 @@
         var id = sent++, y0 = id * rows, y1 = Math.min(h, y0 + rows);
         var top = Math.max(0, y0 - GUARD_R), end = Math.min(h, y1 + GUARD_R);
         var part = src.slice(top * w * 4, end * w * 4);
-        var msg = { d: c.d, a: c.a, w: w, h: h, y0: y0, y1: y1, src: part.buffer };
+        var msg = { d: c.d, a: c.a, on: c.on, WB: c.WB, col: c.col, v: c.v, u: c.u, w: w, h: h, y0: y0, y1: y1, src: part.buffer };
         if (wk.T !== c.T) { msg.T = c.T; wk.T = c.T; }
+        if (wk.Y !== c.Y) { msg.Y = c.Y; wk.Y = c.Y; }
+        if (wk.C !== c.C) { msg.C = c.C; wk.C = c.C; }
         wk.done = function (err, data) {
           if (over) return;
           if (err) { fail(err); return; }
@@ -407,15 +632,16 @@
     return s === 100 ? '' : ' ' + s + '%';
   }
 
-  /** Applies any film: the FilmLook curve and matrix, or a Lightroom table; src and dst are RGBA, w pixels wide. */
-  function paint(src, dst, w, film, strength) {
-    if (film.t) applyLut(src, dst, w, film, strength);
+  /** Applies any film: the FilmLook curve and matrix, or a Lightroom table; src and dst are RGBA, w pixels wide.
+   *  adj (Lightroom panel and tone curve, may be left out) only changes Lightroom tables. */
+  function paint(src, dst, w, film, strength, adj) {
+    if (film.t) applyLut(src, dst, w, film, strength, adj);
     else apply(src, dst, tables(film, strength));
   }
 
   /** paint() with Lightroom tables on the workers; resolves when dst is written. */
-  function paintAsync(src, dst, w, film, strength) {
-    if (film.t) return applyLutAsync(src, dst, w, film, strength);
+  function paintAsync(src, dst, w, film, strength, adj) {
+    if (film.t) return applyLutAsync(src, dst, w, film, strength, adj);
     apply(src, dst, tables(film, strength));
     return Promise.resolve();
   }
@@ -494,20 +720,29 @@
       if (!src || state.peeking) return;   // 폴더 일괄 저장 owns the preview; batch() draws it again when done
       if (state.comparing || !state.film) {
         vctx.putImageData(src, 0, 0);
+        histOf(src.data);
         caption();
         return;
       }
       painting = true;
-      var film = state.film, strength = state.strength;
-      paintAsync(src.data, out.data, src.width, film, strength).catch(function (e) {
+      var film = state.film, strength = state.strength, adj = adjOf();
+      paintAsync(src.data, out.data, src.width, film, strength, adj).catch(function (e) {
         console.warn('preview look failed, done on the page', e);
-        paint(src.data, out.data, src.width, film, strength);
+        paint(src.data, out.data, src.width, film, strength, adj);
       }).then(function () {
         painting = false;
-        if (src === state.previewSrc && !state.peeking) vctx.putImageData(out, 0, 0);
+        if (src === state.previewSrc && !state.peeking) { vctx.putImageData(out, 0, 0); histOf(out.data); }
         if (again) { again = false; render(); } else caption();
       });
     });
+  }
+
+  /** A copy of the Lightroom panel and tone curve as they are now, for work that runs on while they change. */
+  function adjOf() {
+    var o = { curve: {} }, a = state.adj;
+    ADJ_KEYS.forEach(function (k) { o[k] = a[k]; });
+    CURVE_CH.forEach(function (c) { o.curve[c] = a.curve[c].map(function (q) { return [q[0], q[1]]; }); });
+    return o;
   }
 
   function label(film) {
@@ -521,8 +756,8 @@
     if (state.comparing || !state.film) c.textContent = '원본';
     else {
       var n = state.picked.length, k = state.picked.indexOf(state.film);
-      var s = strengthTag(state.film, state.strength);
-      c.textContent = label(state.film) + (s ? ' ·' + s : '') +
+      var s = strengthTag(state.film, state.strength), t = adjTag(state.film, state.adj);
+      c.textContent = label(state.film) + (s ? ' ·' + s : '') + (t ? ' ·' + t : '') +
         (n > 1 && k >= 0 ? ' · ' + (k + 1) + '/' + n : '');
     }
   }
@@ -683,10 +918,13 @@
     strengthNote();
   }
 
-  /** Above 100%, says that camera-app films (shown or picked) stay at 100%. */
+  /** Above 100%, says that camera-app films (shown or picked) stay at 100%; with the Lightroom panel or tone curve
+   *  in use, that they leave camera-app films alone. */
   function strengthNote() {
     var films = state.picked.concat(state.film ? [state.film] : []);
-    $('strengthNote').hidden = !(state.strength > 100 && films.some(function (f) { return !f.t; }));
+    var camera = films.some(function (f) { return !f.t; });
+    $('strengthNote').hidden = !(state.strength > 100 && camera);
+    $('adjNote').hidden = !(adjActive(state.adj) && camera);
   }
 
   /** Arrow keys: with several films picked, step through the picked ones; otherwise move through the list. */
@@ -815,14 +1053,14 @@
     $('busy').hidden = true;
   }
 
-  /** "photo_Kodak Portra 400 60%.jpg" */
-  function outName(base, film, strength) {
-    return safe(base + '_' + label(film) + strengthTag(film, strength)) + '.jpg';
+  /** "photo_FILM_Kodak Portra 400 60%.jpg", "photo_LR_Ricoh Positive Film 150% 대비+20 톤커브.jpg" */
+  function outName(base, film, strength, adj) {
+    return safe(base + '_' + label(film) + strengthTag(film, strength) + adjTag(film, adj)) + '.jpg';
   }
 
   /** Puts img at full size through each film in turn; each(film, jpegBlob, i, canvas) gets the result (null if encoding
    *  failed) and the full-size canvas holding it, which is only valid during the call. */
-  async function eachFilm(img, films, strength, each) {
+  async function eachFilm(img, films, strength, adj, each) {
     var s = sizeOf(img), c = canvas(s.w, s.h);
     try {
       var x = c.getContext('2d', { willReadFrequently: true });
@@ -831,7 +1069,7 @@
       // one film: work in place to keep memory low; several: keep the original pixels for every pass
       var out = films.length > 1 ? x.createImageData(s.w, s.h) : src;
       for (var i = 0; i < films.length && !cancelled; i++) {
-        await paintAsync(src.data, out.data, s.w, films[i], strength);
+        await paintAsync(src.data, out.data, s.w, films[i], strength, adj);
         x.putImageData(out, 0, 0);
         var blob = await new Promise(function (r) { c.toBlob(r, 'image/jpeg', 0.92); });
         if ((await each(films[i], blob, i, c)) === false) break;
@@ -843,16 +1081,16 @@
 
   /** Writes one full-size JPEG per picked film, in the order they were picked. */
   async function save() {
-    var films = state.picked.slice(), strength = state.strength;
+    var films = state.picked.slice(), strength = state.strength, adj = adjOf();
     if (!state.image || !films.length || saving) return;
     saving = true;
     cancelled = false;
     busyOn('저장하는 중…');
     try {
       await pause(30);   // let the "saving" overlay paint before the long full-size pass
-      await eachFilm(state.image, films, strength, async function (film, blob, i) {
+      await eachFilm(state.image, films, strength, adj, async function (film, blob, i) {
         if (!blob) { alert('저장하지 못했습니다. 사진이 이 브라우저에서 다루기에 너무 클 수 있습니다.'); return false; }
-        download(blob, outName(state.base, film, strength));
+        download(blob, outName(state.base, film, strength, adj));
         if (i < films.length - 1) {
           busyOn('저장하는 중… ' + (i + 2) + ' / ' + films.length);
           await pause(400);   // browsers drop downloads fired too close together
@@ -950,7 +1188,7 @@
   var PHOTO = /\.(jpe?g|png|webp|gif|bmp|avif)$/i;
 
   /** During 폴더 일괄 저장: shows a finished full-size result (scaled like the preview) with its name in the caption. */
-  function peek(c, path, film, strength) {
+  function peek(c, path, film, strength, adj) {
     var k = Math.min(1, PREVIEW_MAX / Math.max(c.width, c.height));
     var w = Math.max(1, Math.round(c.width * k)), h = Math.max(1, Math.round(c.height * k));
     state.peeking = true;
@@ -962,7 +1200,7 @@
     $('busy').classList.add('peek');   // stop dimming the stage now there is something to see
     var cap = $('caption');
     cap.hidden = false;
-    cap.textContent = path + ' · ' + label(film) + strengthTag(film, strength);
+    cap.textContent = path + ' · ' + label(film) + strengthTag(film, strength) + adjTag(film, adj);
   }
 
   /** Gives the preview back to the opened photo (or the empty stage) after 폴더 일괄 저장. */
@@ -984,9 +1222,9 @@
   /** Every photo in a folder (sub-folders too) through every picked film at the current strength, into one ZIP.
    *  Paths inside the ZIP follow the folder; a ZIP past ZIP_LIMIT is closed and the next one started. */
   async function batch(fileList) {
-    var films = state.picked.slice(), strength = state.strength;
+    var films = state.picked.slice(), strength = state.strength, adj = adjOf();
     if (saving) return;
-    if (!films.length) { alert('먼저 오른쪽 목록에서 적용할 필름을 고르세요.'); return; }
+    if (!films.length) { alert('먼저 가운데 목록에서 적용할 필름을 고르세요.'); return; }
     var files = Array.prototype.filter.call(fileList, function (f) {
       return !/^\._/.test(f.name) && (PHOTO.test(f.name) || isRaw(f));
     }).map(function (f) {
@@ -997,10 +1235,11 @@
 
     saving = true;
     cancelled = false;
-    // with several films the strength in the name is the highest one any of them really gets
+    // with several films the strength in the name is the highest one any of them really gets; the Lightroom panel
+    // is named when any of them is a Lightroom film
     var top = Math.max.apply(null, films.map(function (f) { return strengthOf(f, strength); }));
     var zipBase = safe((files[0].top || '사진') + '_' + (films.length === 1 ? label(films[0]) : '필름 ' + films.length + '종') +
-      (top === 100 ? '' : ' ' + top + '%'));
+      (top === 100 ? '' : ' ' + top + '%') + adjTag(films.filter(function (f) { return f.t; })[0], adj));
     var zip = new Zip(), zips = 0, written = 0, failed = [], previews = [], used = {};
     function flush(last) {
       if (!zip.entries.length) return;
@@ -1025,12 +1264,12 @@
         var dir = f.path.indexOf('/') >= 0 ? f.path.slice(0, f.path.lastIndexOf('/') + 1) : '';
         var base = f.file.name.replace(/\.[^.]+$/, '');
         try {
-          await eachFilm(img, films, strength, async function (film, blob, k, c) {
+          await eachFilm(img, films, strength, adj, async function (film, blob, k, c) {
             if (!blob) { failed.push(f.path); return false; }
-            peek(c, f.path, film, strength);
+            peek(c, f.path, film, strength, adj);
             // a.jpg and a.png in one folder would give the same name
-            var name = dir + outName(base, film, strength), n = 2;
-            while (used[name.toLowerCase()]) name = dir + outName(base + ' (' + n++ + ')', film, strength);
+            var name = dir + outName(base, film, strength, adj), n = 2;
+            while (used[name.toLowerCase()]) name = dir + outName(base + ' (' + n++ + ')', film, strength, adj);
             used[name.toLowerCase()] = true;
             if (!zip.fits(blob.size)) { flush(false); await pause(400); }
             await zip.add(name, blob);
@@ -1071,7 +1310,7 @@
   $('save').addEventListener('click', save);
   $('batch').addEventListener('click', function () {
     if (saving) return;
-    if (!state.picked.length) { alert('먼저 오른쪽 목록에서 적용할 필름을 고르세요.'); return; }
+    if (!state.picked.length) { alert('먼저 가운데 목록에서 적용할 필름을 고르세요.'); return; }
     $('folder').click();
   });
   $('folder').addEventListener('change', function (e) { var fs = Array.prototype.slice.call(e.target.files); e.target.value = ''; batch(fs); });
@@ -1090,6 +1329,159 @@
     strengthNote();
     render();
   });
+
+  // Lightroom panel: each slider -100..100 (exposure -5..5 EV); a double click (or 모두 0으로) puts it back to 0
+  state.adj = adjZero();
+  var ADJ_IDS = { temp: 'adjTemp', tint: 'adjTint', exposure: 'adjExposure', contrast: 'adjContrast',
+    highlights: 'adjHighlights', shadows: 'adjShadows', whites: 'adjWhites', blacks: 'adjBlacks',
+    vibrance: 'adjVibrance', saturation: 'adjSaturation' };
+
+  /** After any change to the Lightroom panel or the tone curve. */
+  function adjChanged() {
+    $('adjReset').disabled = !slidersActive(state.adj);
+    strengthNote();
+    render();
+  }
+
+  function setAdjust(k, v) {
+    state.adj[k] = v;
+    $(ADJ_IDS[k]).value = v;
+    $(ADJ_IDS[k] + 'Out').textContent = v === 0 && k === 'exposure' ? '0.00' : fmtAdj(k, v);
+    adjChanged();
+  }
+
+  ADJ_KEYS.forEach(function (k) {
+    var el = $(ADJ_IDS[k]);
+    el.addEventListener('input', function () { setAdjust(k, +el.value); });
+    el.addEventListener('dblclick', function () { setAdjust(k, 0); });
+  });
+  $('adjReset').addEventListener('click', function () {
+    ADJ_KEYS.forEach(function (k) { if (state.adj[k] !== 0) setAdjust(k, 0); });
+  });
+
+  // Tone curve editor: a click on the curve's empty space adds a point on the curve, points are dragged, a double
+  // click removes one (the two end points stay). Behind it, the brightness histogram of the preview as shown.
+  var CURVE_NAMES = { rgb: 'RGB', r: '빨강', g: '초록', b: '파랑' }, CURVE_CLS = { rgb: 'k', r: 'r', g: 'g', b: 'b' };
+  var CURVE_BTN = { rgb: 'crvRGB', r: 'crvR', g: 'crvG', b: 'crvB' };
+  var curveCh = 'rgb', curveDrag = -1, curveHot = -1, hist = null;
+  var curveSvg = $('curve');
+
+  /** 64-bin luminance histogram of RGBA bytes (every 4th pixel), then the curve is drawn again over it. */
+  function histOf(o) {
+    hist = new Float64Array(64);
+    for (var p = 0; p < o.length; p += 16) hist[(0.2126 * o[p] + 0.7152 * o[p + 1] + 0.0722 * o[p + 2]) >> 2]++;
+    drawCurve();
+  }
+
+  function drawCurve() {
+    var S = 256, Xs = function (v) { return (v * S).toFixed(1); }, Ys = function (v) { return (S - v * S).toFixed(1); };
+    var curve = state.adj.curve, s = '<rect class="bg" x="0" y="0" width="256" height="256"/>', i;
+    if (hist) {
+      var mx = 0;
+      for (i = 0; i < 64; i++) mx = Math.max(mx, hist[i]);
+      if (mx > 0) {
+        s += '<path class="hist" d="M0 256';
+        for (i = 0; i < 64; i++) { var hy = (256 - 230 * Math.sqrt(hist[i] / mx)).toFixed(1); s += 'L' + i * 4 + ' ' + hy + 'L' + (i * 4 + 4) + ' ' + hy; }
+        s += 'L256 256Z"/>';
+      }
+    }
+    s += '<path class="grid" d="M64 0V256M128 0V256M192 0V256M0 64H256M0 128H256M0 192H256"/><path class="diag" d="M0 256L256 0"/>';
+    var line = function (c, cls) {
+      var f = spline(curve[c]), d = '';
+      for (var k = 0; k <= 128; k++) d += (k ? 'L' : 'M') + Xs(k / 128) + ' ' + Ys(clamp01(f(k / 128)));
+      return '<path class="crv ' + CURVE_CLS[c] + cls + '" d="' + d + '"/>';
+    };
+    CURVE_CH.forEach(function (c) { if (c !== curveCh && !isLinear(curve[c])) s += line(c, ' other'); });
+    s += line(curveCh, '');
+    curve[curveCh].forEach(function (q, k) {
+      s += '<circle class="pt' + (k === curveDrag || k === curveHot ? ' on' : '') + '" cx="' + Xs(q[0]) + '" cy="' + Ys(q[1]) + '" r="5"/>';
+    });
+    curveSvg.innerHTML = s;
+  }
+
+  function curveUnit(e) {
+    var r = curveSvg.getBoundingClientRect(), k = 268 / r.width;
+    return [clamp01(((e.clientX - r.left) * k - 6) / 256), clamp01(1 - ((e.clientY - r.top) * k - 6) / 256)];
+  }
+
+  function curveNearest(u) {
+    var best = -1, bd = 0.05;
+    state.adj.curve[curveCh].forEach(function (q, k) {
+      var d = Math.hypot(q[0] - u[0], q[1] - u[1]);
+      if (d < bd) { bd = d; best = k; }
+    });
+    return best;
+  }
+
+  function curveReadout(q) {
+    $('curveRead').textContent = q ? '입력 ' + Math.round(q[0] * 255) + ' → 출력 ' + Math.round(q[1] * 255) : '입력 – → 출력 –';
+  }
+
+  curveSvg.addEventListener('pointerdown', function (e) {
+    var u = curveUnit(e), p = state.adj.curve[curveCh], k = curveNearest(u);
+    if (k < 0) {
+      var j = 0;
+      while (j < p.length && p[j][0] < u[0]) j++;
+      if (j === 0 || j === p.length || u[0] - p[j - 1][0] < 0.02 || p[j][0] - u[0] < 0.02) return;
+      p.splice(j, 0, [u[0], clamp01(spline(p)(u[0]))]);
+      k = j;
+    }
+    curveDrag = k;
+    try { curveSvg.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+    e.preventDefault();
+    curveReadout(p[k]);
+    drawCurve();
+    adjChanged();
+  });
+  curveSvg.addEventListener('pointermove', function (e) {
+    var u = curveUnit(e), p = state.adj.curve[curveCh];
+    if (curveDrag >= 0) {
+      var k = curveDrag, lo = k > 0 ? p[k - 1][0] + 0.01 : 0, hi = k < p.length - 1 ? p[k + 1][0] - 0.01 : 1;
+      p[k] = [Math.min(hi, Math.max(lo, u[0])), u[1]];
+      curveReadout(p[k]);
+      drawCurve();
+      adjChanged();
+      return;
+    }
+    var n = curveNearest(u);
+    if (n !== curveHot) { curveHot = n; drawCurve(); }
+    curveReadout(n >= 0 ? p[n] : [u[0], clamp01(spline(p)(u[0]))]);
+  });
+  function curveEnd() { if (curveDrag >= 0) { curveDrag = -1; drawCurve(); } }
+  curveSvg.addEventListener('pointerup', curveEnd);
+  curveSvg.addEventListener('pointercancel', curveEnd);
+  curveSvg.addEventListener('pointerleave', function () { if (curveDrag < 0 && curveHot >= 0) { curveHot = -1; drawCurve(); } });
+  curveSvg.addEventListener('dblclick', function (e) {
+    var p = state.adj.curve[curveCh], k = curveNearest(curveUnit(e));
+    if (k > 0 && k < p.length - 1) { p.splice(k, 1); curveHot = -1; curveDrag = -1; curveReadout(null); drawCurve(); adjChanged(); }
+  });
+
+  function curveChannel(c) {
+    curveCh = c;
+    curveHot = -1;
+    CURVE_CH.forEach(function (o) { $(CURVE_BTN[o]).setAttribute('aria-pressed', o === c ? 'true' : 'false'); });
+    drawCurve();
+  }
+  function setCurve(c, points) {
+    state.adj.curve[c] = points;
+    curveReadout(null);
+    curveChannel(c);
+    adjChanged();
+  }
+  function preset(name) { return CURVE_PRESET[name].map(function (q) { return [q[0] / 255, q[1] / 255]; }); }
+  CURVE_CH.forEach(function (c) { $(CURVE_BTN[c]).addEventListener('click', function () { curveChannel(c); }); });
+  $('crvMed').addEventListener('click', function () { setCurve('rgb', preset('med')); });
+  $('crvStrong').addEventListener('click', function () { setCurve('rgb', preset('strong')); });
+  $('crvInvMed').addEventListener('click', function () { setCurve('rgb', preset('invMed')); });
+  $('crvInvStrong').addEventListener('click', function () { setCurve('rgb', preset('invStrong')); });
+  $('crvS').addEventListener('click', function () { setCurve('rgb', preset('s')); });
+  $('crvInvS').addEventListener('click', function () { setCurve('rgb', preset('invS')); });
+  $('crvReset').addEventListener('click', function () { setCurve(curveCh, [[0, 0], [1, 1]]); });
+  $('crvAll').addEventListener('click', function () {
+    CURVE_CH.forEach(function (c) { state.adj.curve[c] = [[0, 0], [1, 1]]; });
+    setCurve(curveCh, state.adj.curve[curveCh]);
+  });
+  drawCurve();
 
   $('search').addEventListener('input', function (e) { state.query = e.target.value; buildGrid(); });
 

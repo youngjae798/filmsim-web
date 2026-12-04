@@ -9,6 +9,9 @@ FilmSim 카메라 앱의 필름 색감(238종)과 Lightroom 프로필(32종)을 
 - Lightroom 프로필은 8비트 표 · 순수 감마 1.8 · 삼선형 보간으로 입힙니다(예전 WEB 룩 미리보기 페이지와 같은 방식). 사면체 보간이나 Camera Raw식 직선 구간으로 되돌리지 않습니다.
 - Lightroom 프로필 표는 변환 도구에서 다듬어 `lr.js`에 넣습니다("Lightroom 표 다듬기"). 다듬기를 빼지 않습니다.
 - 강도는 0~200%입니다. Lightroom 프로필만 100%를 넘고, 카메라 앱 필름은 100%에서 멈춥니다.
+- 화면은 아티팩트 "Lightroom 프로필 색 변환 원리"의 데모처럼 3열입니다: 사진 | 필름 목록(강도 포함) | Lightroom 패널과 톤 커브.
+  Lightroom 패널(색온도·색조·노출·대비·밝은 영역·어두운 영역·흰색 계열·검정 계열·생동감·채도)과 톤 커브는
+  그 아티팩트의 계산 그대로 옮긴 것입니다(아래 "Lightroom 패널과 톤 커브").
 - Sony RAW는 카메라의 크리에이티브 스타일과 상관없이 언제나 표준 스타일로 현상합니다.
 - RAW 현상에서 노이즈를 줄입니다(불량 화소, 밝기 입자, 색 얼룩). 노이즈 감소를 빼거나 끄지 않습니다.
 - **저장**은 필름마다 JPEG를 따로 내려받습니다(ZIP 아님). **폴더 일괄 저장**만 ZIP입니다.
@@ -75,6 +78,7 @@ FilmSim 카메라 앱의 필름 색감(238종)과 Lightroom 프로필(32종)을 
 ## 색 계산
 
 - 필름 적용은 `paint()` 하나로 합니다. `t`가 있는 필름(Lightroom)은 `applyLut`, 나머지는 `tables`/`apply`로 갑니다.
+  마지막 인자 `adj`(Lightroom 패널과 톤 커브, 빼도 됨)는 Lightroom 쪽만 씁니다.
 - 강도: 슬라이더는 0~200%이고, 실제로 입히는 강도는 `strengthOf()`가 정합니다(Lightroom 200%, 카메라 앱 필름 100%까지).
   `tables`도 자체로 100%에서 자르므로 카메라 앱 결과는 바뀌지 않습니다.
   캡션과 파일 이름에는 `strengthTag()`로 실제 강도를 적습니다. 100%를 넘기고 카메라 앱 필름이 보이거나 골라져 있으면 `#strengthNote`가 나옵니다.
@@ -87,7 +91,8 @@ FilmSim 카메라 앱의 필름 색감(238종)과 Lightroom 프로필(32종)을 
   1. `lutOf()`가 u16 표를 8비트로 줄입니다: `floor((v × 255 + 32767) / 65535) / 255`.
   2. sRGB → 선형 → ProPhoto(행렬 `TO_PRO`) → `[0, 1]`로 자르고 `x^(1/1.8)`(아래쪽 직선 구간 없음).
   3. 삼선형 보간으로 표를 찾고, 강도만큼 입력과 섞어(감마 1.8 공간) `[0, 1]`로 자릅니다.
-  4. `x^1.8` → sRGB(행렬 `TO_SRGB`) → 자르고 sRGB 인코딩. 거듭제곱과 sRGB 인코딩은 `lutCurves()`의 65536칸 1D 표로 합니다.
+  4. `x^1.8` → (조정이 있으면 `adjustPixel`, 아래 "Lightroom 패널과 톤 커브") → sRGB(행렬 `TO_SRGB`) → 자르고 sRGB 인코딩.
+     거듭제곱과 sRGB 인코딩은 `lutCurves()`의 65536칸 1D 표로 합니다.
   - 비트 단위로 맞출 기준은 없습니다. 같은 방법을 `Math.pow`로 정확히 계산한 값과 최대 1단계 차이,
     강도 0%에서 모든 색이 원본 그대로가 되도록 맞춰 두었습니다(0~200% 확인). 1D 표나 보간을 바꾸면 이 두 가지를 다시 확인합니다.
     (단색 영역 기준. 아래 노이즈 억제는 단색 영역에서 결과를 바꾸지 않습니다. 18³색을 26×26 패치로 그려 32종 × 0/100/200%로
@@ -181,12 +186,44 @@ FilmSim 카메라 앱의 필름 색감(238종)과 Lightroom 프로필(32종)을 
   - 흑백 프로필(ACROS)을 입히면 컬러 패치가 회색(채널 차이 ±2 정도)이 나와야 합니다(표 축 순서 확인용).
     순수 빨강(255,0,0)만은 원본 표가 거의 그대로 통과시켜 169,52,33이 나옵니다.
 
+### Lightroom 패널과 톤 커브
+
+- 아티팩트 "Lightroom 프로필 색 변환 원리"의 데모 코드(`adjCurves`·`adjust`·`curveTables`와 곡선 편집기)를 그대로 옮긴 것입니다(같은 식, 같은 1D 표, 같은 순서).
+  node에서 그 페이지의 `adjust()`와 `adjustPixel()`이 설정 12가지 × 무작위 색 2만 개에서 비트 단위로 같음을 확인했습니다.
+- **Lightroom 프로필에만** 겁니다. 카메라 앱 필름(`tables`/`apply`)은 건드리지 않습니다(Java와 비트 단위로 같아야 하므로).
+  카메라 앱 필름이 보이거나 골라져 있고 조정이 있으면 `#adjNote`가 나옵니다(`strengthNote()`).
+- 위치: `lutRows`에서 강도 섞기 → `F`(x^1.8)로 선형 ProPhoto가 된 값에 `adjustPixel(px, c)` → sRGB. 슬라이더가 모두 0이고 곡선이 곧으면
+  `c.on`이 false라 이 단계를 건너뛰고 결과가 예전과 바이트 단위로 같습니다(32종 중 8종 × 0/100/200% 확인). 강도 0%에서도 조정은 원본에 걸립니다.
+  `adjustPixel` 안의 순서:
+  1. 흰색 균형: `wbGains()`의 채널 배율(회색의 밝기 Y가 그대로가 되게 나눔). 색온도·색조가 0이면 `c.WB`가 null.
+  2. 노출과 밝기 곡선 다섯: 선형 ProPhoto 밝기 Y(`ADJ_PY` = `PRO_XYZ` 둘째 줄)를 `adjTone()`의 65,537칸 표(`toneY`)로 Y′로 바꾸고
+     세 채널에 Y′/Y를 곱합니다. 표는 x·2^EV를 l = x^(1/2.2)로 바꿔 대비 → 밝은 영역 → 어두운 영역 → 흰색 계열 → (자름) → 검정 계열(`toneCurve`).
+     여섯 값이 모두 0이면 `c.Y`가 null. 그다음 세 채널을 자릅니다.
+  3. 생동감·채도(`c.col`): 채널마다 x^(1/2.2)(`adjEnc`) → 같은 눈금 밝기에서 멀어지게(배율 `(1 + 0.6v(1 − s)` 또는 `1 + 0.9v) × (1 + u)`) → x^2.2(`adjDec`).
+  4. 톤 커브: `curveTables()`의 채널별 65,537칸 표(`c.C`). 채널을 sRGB 인코딩해 RGB 곡선, 그 채널 곡선을 지나고(단조 3차 스플라인을
+     `CURVE_N`(4096)점으로 표본, 선형 보간) sRGB 디코딩. 두 곡선이 모두 곧은 채널은 null, 모두 곧으면 `c.C`가 null.
+- `toneY`·`curveT`는 마지막 설정 하나를 캐시합니다(같은 설정이면 같은 배열이라 워커에 다시 보내지 않음).
+- 화면: 세 번째 열 `.panel.lr`에 상자 두 개가 있고, 두 제목 줄에 "Lightroom 프로필에만"을 적습니다.
+  - Lightroom 상자: 슬라이더 `#adjTemp` … `#adjSaturation`(id는 `ADJ_IDS`)과 `#adjReset`(슬라이더 열 개만 0으로, 모두 0이면 꺼짐).
+    슬라이더를 바꾸는 곳은 `setAdjust(k, v)` 하나이고, 슬라이더를 두 번 누르면 그 값만 0이 됩니다.
+  - 톤 커브 상자: 채널 탭 `#crvRGB`/`#crvR`/`#crvG`/`#crvB`, SVG `#curve`, 미리 정한 곡선 `.curve-presets`, `#crvReset`(고른 채널만 곧게)·`#crvAll`(네 채널 모두).
+    `.curve-presets`는 3열 두 줄입니다. 위 줄 `#crvMed`·`#crvStrong`·`#crvS`(대비 올림), 아래 줄 `#crvInvMed`·`#crvInvStrong`·`#crvInvS`(바로 위의 반대)이고,
+    점은 `CURVE_PRESET`에 있으며 누르면 RGB 곡선에 넣습니다. med·strong은 Lightroom의 같은 이름 점 곡선, invMed·invStrong은 그것을 대각선에 대해
+    뒤집은 것(출력 = 2 × 입력 − 원래 출력)입니다. 1280px 이하(좁은 셋째 열)에서는 버튼 글자를 줄여 잘리지 않게 합니다.
+  - 곡선을 바꾼 뒤에는 `adjChanged()`를 부릅니다. 곡선 뒤의 회색은 `render()`가 그린 미리보기의 밝기 분포(`histOf()`, 64칸)입니다.
+- 값은 `state.adj`(`adjZero()` 모양: 슬라이더 열 개 + `curve: {rgb, r, g, b}`, 점은 0..1의 `[x, y]`)에 둡니다.
+  `render()`·`save()`·`batch()`는 시작할 때 `adjOf()`로 깊은 복사를 해 쓰므로 도중에 바꿔도 섞이지 않습니다. 썸네일은 조정 없이 그립니다.
+  캡션·파일 이름·ZIP 이름에는 `adjTag()`로 0이 아닌 값과 `톤커브`가 ` 색온도+20 노출+0.50 톤커브`처럼 붙습니다(Lightroom 필름일 때만).
+- 속도: 모두 켜면 `lutRows`가 10~40% 느려집니다(node, 200만 화소).
+
 ### Lightroom 워커 (`applyLutAsync`)
 
-- 계산 본체는 `lutRows(src, dst, w, h, y0, y1, c)` 하나입니다. 바깥 이름은 `clamp01`, `lookup`만 쓰고 표와 상수는 `c`(`lutContext()`)로 받습니다.
+- 계산 본체는 `lutRows(src, dst, w, h, y0, y1, c)` 하나입니다. 바깥 이름은 `clamp01`, `lookup`, `adjustPixel`만 쓰고 표와 상수는 `c`(`lutContext()`)로 받습니다.
   동기 `applyLut()`은 사진 전체에 `lutRows`를 한 번 부르고(썸네일, 워커가 없을 때), `applyLutAsync()`는 워커에 띠로 나눠 줍니다.
   `lutRows`나 `lutWorker`에 바깥 변수를 쓰면 워커에서 깨지니, 필요한 값은 `lutBase()`/`c`에 더합니다.
-- 워커는 `[clamp01, lookup, lutRows, lutWorker]`의 소스로 만듭니다(`lutPool()`, 처음 쓸 때 한 번, 최대 `LUT_WORKERS_MAX`(16)개, 계속 둠).
+- 워커는 `[clamp01, lookup, adjustPixel, lutRows, lutWorker]`의 소스로 만듭니다(`lutPool()`, 처음 쓸 때 한 번, 최대 `LUT_WORKERS_MAX`(16)개, 계속 둠).
+  `adjEnc`/`adjDec`/`ADJ_PY`는 `lutBase()`에 있어 처음 한 번 보냅니다. 톤 표 `Y`와 곡선 표 `C`는 표 `T`처럼 바뀔 때만(`wk.Y`, `wk.C`) 띠 메시지에 싣고,
+  `on`·`WB`·`col`·`v`·`u`는 띠마다 보냅니다. 조정이 있을 때도 워커 결과는 `applyLut`과 바이트 단위로 같습니다(가짜 워커, 같은 배열 포함).
   띠마다 위아래 `GUARD_R`줄을 더한 복사본을 transfer로 보냅니다. 띠는 `GUARD_STRIP`의 배수라 띠 안의 줄 나눔도 전체 계산과 같고,
   결과는 바이트 단위로 같습니다(32종 × 0/100/200%, 같은 배열에 덮어쓸 때 포함).
 - `dst`가 `src`와 같아도 되도록, 한 띠의 결과는 그 아래 띠의 복사본을 보낸 뒤에 씁니다(아래 띠가 위로 `GUARD_R`줄을 읽음).
@@ -278,6 +315,8 @@ FilmSim 카메라 앱의 필름 색감(238종)과 Lightroom 프로필(32종)을 
 
 - 필름 선택은 `state.picked`(저장할 필름들, 고른 순서)와 `state.film`(미리보기에 보이는 필름)으로 나뉩니다.
   선택을 바꾼 뒤에는 `refresh()`로 썸네일 표시, 저장 버튼, 강도 안내를 맞추고, 미리보기는 `show()`/`render()`로 갱신합니다.
+- 강도는 `state.strength`, Lightroom 패널과 톤 커브는 `state.adj`입니다. 오래 걸리는 일은 시작할 때 `adjOf()`로 복사해 씁니다.
+  안내 문구 `#strengthNote`·`#adjNote`는 `strengthNote()`가 함께 맞춥니다.
 - `state.image`는 `<img>`(JPG, PNG) 또는 `<canvas>`(현상한 RAW)입니다. 둘 다 `drawImage`로 그리고, 크기는 `sizeOf()`로 읽습니다.
   다 쓴 사진은 `release()`로 비웁니다(원본 크기 사진은 장당 수백 MB를 쓰므로 바로 비워야 합니다).
 - RAW는 `loadRaw()`가 엽니다(`open()`과 `batch()`가 같이 씀). 현상에 실패하면 파일 속 미리보기 JPEG를 돌려주고 `preview: true`로 알립니다.
@@ -300,7 +339,8 @@ FilmSim 카메라 앱의 필름 색감(238종)과 Lightroom 프로필(32종)을 
 ## 고칠 때 주의할 점
 
 - 코드 스타일: `var`와 `function`을 쓰는 ES5 위주(파일 읽기와 저장에만 `async/await`). 화면 문구는 한국어, 코드 주석은 영어입니다.
-- 휴대폰 화면(`@media (max-width: 820px)`)도 지원합니다. Ctrl/Shift 클릭처럼 키보드가 필요한 기능에는 터치용 대안을 둡니다.
+- 화면은 3열(`.layout`: 사진 | `.panel` | `.panel.lr`)이고, 1280px 이하에서는 두 패널을 좁힙니다.
+- 휴대폰 화면(`@media (max-width: 820px)`)도 지원합니다. 세 열을 세로로 쌓고, Lightroom 패널을 긴 필름 목록보다 앞(사진 바로 아래)에 둡니다. Ctrl/Shift 클릭처럼 키보드가 필요한 기능에는 터치용 대안을 둡니다.
   폴더를 고를 수 없는 브라우저에서는 `#folder` 입력이 여러 파일 선택으로 동작합니다.
 - 동작을 바꾸면 `README.md`의 사용법도 같이 고칩니다.
 

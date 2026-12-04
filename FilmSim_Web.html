@@ -54,6 +54,77 @@
     <div id="films" class="grid"></div>
     <p class="hint">Ctrl+클릭 = 여러 장 선택 · Shift+클릭 = 범위 선택<br>← → 필름 이동 · 스페이스 누르고 있기 = 원본</p>
   </aside>
+
+  <aside class="panel lr" aria-label="Lightroom 조정">
+    <section class="box">
+      <div class="box-head">Lightroom <span class="box-scope">Lightroom 프로필에만</span></div>
+      <div class="adj-grid" title="Lightroom 프로필(LR_)을 입힌 뒤에 겁니다. 슬라이더를 두 번 누르면 0으로 돌아갑니다">
+        <p class="adj-grp">흰색 균형</p>
+        <label for="adjTemp">색온도</label>
+        <input id="adjTemp" class="wb temp" type="range" min="-100" max="100" step="1" value="0">
+        <output id="adjTempOut" for="adjTemp">0</output>
+        <label for="adjTint">색조</label>
+        <input id="adjTint" class="wb tint" type="range" min="-100" max="100" step="1" value="0">
+        <output id="adjTintOut" for="adjTint">0</output>
+        <p class="adj-grp">톤</p>
+        <label for="adjExposure">노출</label>
+        <input id="adjExposure" type="range" min="-5" max="5" step="0.05" value="0">
+        <output id="adjExposureOut" for="adjExposure">0.00</output>
+        <label for="adjContrast">대비</label>
+        <input id="adjContrast" type="range" min="-100" max="100" step="1" value="0">
+        <output id="adjContrastOut" for="adjContrast">0</output>
+        <label for="adjHighlights">밝은 영역</label>
+        <input id="adjHighlights" type="range" min="-100" max="100" step="1" value="0">
+        <output id="adjHighlightsOut" for="adjHighlights">0</output>
+        <label for="adjShadows">어두운 영역</label>
+        <input id="adjShadows" type="range" min="-100" max="100" step="1" value="0">
+        <output id="adjShadowsOut" for="adjShadows">0</output>
+        <label for="adjWhites">흰색 계열</label>
+        <input id="adjWhites" type="range" min="-100" max="100" step="1" value="0">
+        <output id="adjWhitesOut" for="adjWhites">0</output>
+        <label for="adjBlacks">검정 계열</label>
+        <input id="adjBlacks" type="range" min="-100" max="100" step="1" value="0">
+        <output id="adjBlacksOut" for="adjBlacks">0</output>
+        <p class="adj-grp">외관</p>
+        <label for="adjVibrance">생동감</label>
+        <input id="adjVibrance" type="range" min="-100" max="100" step="1" value="0">
+        <output id="adjVibranceOut" for="adjVibrance">0</output>
+        <label for="adjSaturation">채도</label>
+        <input id="adjSaturation" type="range" min="-100" max="100" step="1" value="0">
+        <output id="adjSaturationOut" for="adjSaturation">0</output>
+      </div>
+      <div class="adj-foot">
+        <span>두 번 누르면 0</span>
+        <button id="adjReset" class="chip" type="button" disabled>모두 0으로</button>
+      </div>
+    </section>
+
+    <section class="box">
+      <div class="box-head">톤 커브 <span class="box-scope">Lightroom 프로필에만</span></div>
+      <div class="seg" role="group" aria-label="톤 커브 채널">
+        <button type="button" id="crvRGB" aria-pressed="true">RGB</button>
+        <button type="button" id="crvR" aria-pressed="false">빨강</button>
+        <button type="button" id="crvG" aria-pressed="false">초록</button>
+        <button type="button" id="crvB" aria-pressed="false">파랑</button>
+      </div>
+      <svg id="curve" viewBox="-6 -6 268 268" role="img" aria-label="톤 커브. 가로는 입력, 세로는 출력. 점을 끌어 곡선을 바꿉니다"></svg>
+      <p id="curveRead" class="curve-read">입력 – → 출력 –</p>
+      <div class="curve-presets">
+        <button type="button" class="chip" id="crvMed">중간 대비</button>
+        <button type="button" class="chip" id="crvStrong">강한 대비</button>
+        <button type="button" class="chip" id="crvS" title="어두운 쪽은 더 어둡게, 밝은 쪽은 더 밝게 (대비 올림)">S자 곡선</button>
+        <button type="button" class="chip" id="crvInvMed" title="중간 대비를 대각선에 대해 뒤집은 곡선 (대비 내림)">역중간 대비</button>
+        <button type="button" class="chip" id="crvInvStrong" title="강한 대비를 대각선에 대해 뒤집은 곡선 (대비 내림)">역강한 대비</button>
+        <button type="button" class="chip" id="crvInvS" title="어두운 쪽은 밝게, 밝은 쪽은 어둡게 (대비 내림)">역S자 곡선</button>
+      </div>
+      <div class="curve-btns">
+        <button type="button" class="chip" id="crvReset">이 채널 초기화</button>
+        <button type="button" class="chip" id="crvAll">모두 초기화</button>
+      </div>
+      <p class="adj-help">빈 곳을 누르면 점 추가 · 끌어서 옮기기 · 두 번 누르면 지우기. 뒤의 회색은 미리보기의 밝기 분포입니다.</p>
+    </section>
+    <p id="adjNote" class="strength-note" hidden>Lightroom 조정과 톤 커브는 Lightroom 프로필(LR_)에만 적용되고, 카메라 앱 필름(FILM_)에는 적용되지 않습니다.</p>
+  </aside>
 </main>
 
 <script src="films.js"></script>
