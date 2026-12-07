@@ -72,7 +72,11 @@ FilmSim 카메라 앱의 필름 색감(238종)과 Lightroom 프로필(32종)을 
   칩은 `_` 앞부분(`brandGroup()`)이 바뀔 때마다 `.chip-break`로 줄을 나눕니다(전체 / LR_ / FILM_).
 - 한 브랜드 안의 필름 순서는 데이터 순서입니다. `lr.js`는 두 변환 도구의 `BRAND_ORDER`(브랜드)와
   `FILE_ORDER`(브랜드 안에서 맨 앞에 둘 파일, 나머지는 파일 이름순)로 정합니다. 바꿀 때는 두 도구를 똑같이 고칩니다.
-  사용자가 정한 앞쪽 순서: Ricoh는 Positive Film, Vivid, Negative Film, Fujifilm은 PROVIA, Velvia, REALA ACE, PRO Neg. Hi, CLASSIC CHROME(`cc.xmp`).
+  사용자가 정한 앞쪽 순서(나머지는 파일 이름순):
+  - Leica: M9 Standard, M9 Embedded, M10 Standard(`leica-m10r-standard.xmp`)
+  - Ricoh: Positive Film, Vivid, Negative Film, Hard Monotone
+  - Fujifilm: PROVIA, Velvia, REALA ACE, PRO Neg. Hi, CLASSIC CHROME(`cc.xmp`)
+  - Kodak: Portra 400 B(`portra400-b.xmp`)
   순서만 바꿨다면 새 `lr.js`의 표가 예전 것과 이름별로 같은지도 봅니다.
 
 ## 색 계산

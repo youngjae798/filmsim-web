@@ -208,8 +208,10 @@
   // Within a brand, files in FILE_ORDER first (in that order), the rest by name.
   // tools/LrExport.java has the same lists.
   var BRAND_ORDER = ['Leica', 'Ricoh', 'Fujifilm', 'Kodak'];
-  var FILE_ORDER = ['Ricoh/ricoh-positive.xmp', 'Ricoh/ricoh-vivid.xmp', 'Ricoh/ricoh-negative.xmp',
-    'Fujifilm/provia.xmp', 'Fujifilm/velvia.xmp', 'Fujifilm/reala-ace.xmp', 'Fujifilm/pro-neg-hi.xmp', 'Fujifilm/cc.xmp'];
+  var FILE_ORDER = ['Leica/leica-m9-standard.xmp', 'Leica/leica-m9-embedded.xmp', 'Leica/leica-m10r-standard.xmp',
+    'Ricoh/ricoh-positive.xmp', 'Ricoh/ricoh-vivid.xmp', 'Ricoh/ricoh-negative.xmp', 'Ricoh/ricoh-hard-monotone.xmp',
+    'Fujifilm/provia.xmp', 'Fujifilm/velvia.xmp', 'Fujifilm/reala-ace.xmp', 'Fujifilm/pro-neg-hi.xmp', 'Fujifilm/cc.xmp',
+    'Kodak/portra400-b.xmp'];
 
   function rank(brand) {
     var i = BRAND_ORDER.indexOf(brand);

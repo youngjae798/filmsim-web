@@ -23,9 +23,9 @@
 
 | 파일 | 프로필 이름 | 평균 ΔE00 | P95 | 업데이트 |
 |---|---|---|---|---|
-| Leica/leica-m10r-standard.xmp | Leica M10R Standard | 1.26 | 2.67 | 2026-11-18 |
-| Leica/leica-m9-embedded.xmp | Leica M9 Embedded | 1.35 | 3.16 | 2026-11-18 |
 | Leica/leica-m9-standard.xmp | Leica M9 Standard | 1.34 | 3.06 | 2026-11-18 |
+| Leica/leica-m9-embedded.xmp | Leica M9 Embedded | 1.35 | 3.16 | 2026-11-18 |
+| Leica/leica-m10r-standard.xmp | Leica M10R Standard | 1.26 | 2.67 | 2026-11-18 |
 
 ### Ricoh (9)
 
@@ -34,12 +34,12 @@
 | Ricoh/ricoh-positive.xmp | Ricoh Positive Film | 1.30 | 2.89 | 2026-11-19 |
 | Ricoh/ricoh-vivid.xmp | Ricoh Vivid | 1.47 | 3.17 | 2026-11-21 |
 | Ricoh/ricoh-negative.xmp | Ricoh Negative Film | 1.30 | 2.65 | 2026-11-19 |
+| Ricoh/ricoh-hard-monotone.xmp | Ricoh Hard Monotone | 1.20 | 4.12 | 2026-11-21 |
 | Ricoh/ricoh-bleach-bypass-cold.xmp | Ricoh Bleach Bypass Cold | 1.40 | 2.93 | 2026-11-20 |
 | Ricoh/ricoh-bleach-bypass-warm.xmp | Ricoh Bleach Bypass Warm | 1.43 | 3.19 | 2026-11-20 |
 | Ricoh/ricoh-bleach-bypass.xmp | Ricoh Bleach Bypass | 1.17 | 2.39 | 2026-11-20 |
 | Ricoh/ricoh-cinema-green.xmp | Ricoh Cinema Green | 1.23 | 2.72 | 2026-11-21 |
 | Ricoh/ricoh-cinema-yellow.xmp | Ricoh Cinema Yellow | 1.17 | 2.66 | 2026-11-21 |
-| Ricoh/ricoh-hard-monotone.xmp | Ricoh Hard Monotone | 1.20 | 4.12 | 2026-11-21 |
 
 ### Fujifilm (12)
 
@@ -64,13 +64,13 @@ B = Balanced(그레이 중립 보정), NB = Non-Balanced(필름·스캔 고유 �
 
 | 파일 | 프로필 이름 | 평균 ΔE00 | P95 | 업데이트 |
 |---|---|---|---|---|
+| Kodak/portra400-b.xmp | Portra 400 B | 1.57 | 3.41 | 2026-11-19 |
 | Kodak/gold-200-b.xmp | Gold 200 B | 1.70 | 3.93 | 2026-11-19 |
 | Kodak/gold-200-nb.xmp | Gold 200 NB | 1.83 | 4.00 | 2026-11-20 |
 | Kodak/portra-160-b.xmp | Portra 160 B | 1.48 | 3.17 | 2026-11-20 |
 | Kodak/portra-160-nb.xmp | Portra 160 NB | 1.68 | 3.50 | 2026-11-20 |
 | Kodak/portra-800-b.xmp | Portra 800 B | 1.53 | 3.49 | 2026-11-20 |
 | Kodak/portra-800-nb.xmp | Portra 800 NB | 1.65 | 3.88 | 2026-11-20 |
-| Kodak/portra400-b.xmp | Portra 400 B | 1.57 | 3.41 | 2026-11-19 |
 | Kodak/portra400-nb.xmp | Portra 400 NB | 1.69 | 3.70 | 2026-11-19 |
 
 ## 업데이트

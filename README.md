@@ -262,8 +262,10 @@ RGB 표가 들어 있는 Look 프로필(ProPhoto RGB, 감마 1.8)만 읽을 수 
 **순서**: 브랜드는 Leica, Ricoh, Fujifilm, Kodak 순이고 그 밖의 브랜드는 뒤에 이름순으로 붙습니다.
 브랜드 안에서는 파일 이름순이되, 다음 프로필이 맨 앞에 옵니다.
 
-- Ricoh: Positive Film, Vivid, Negative Film
+- Leica: M9 Standard, M9 Embedded, M10 Standard
+- Ricoh: Positive Film, Vivid, Negative Film, Hard Monotone
 - Fujifilm: PROVIA, Velvia, REALA ACE, PRO Neg. Hi, CLASSIC CHROME
+- Kodak: Portra 400 B
 
 바꾸려면 두 도구의 `BRAND_ORDER`(브랜드 순서)와 `FILE_ORDER`(브랜드 안에서 앞에 둘 파일)를 함께 고칩니다.
 
