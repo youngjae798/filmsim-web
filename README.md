@@ -224,6 +224,7 @@ Lightroom 패널과 톤 커브를 모두 쓰면 Lightroom 프로필 계산이 10
 | `LR/` | Lightroom 프로필 원본 (`<브랜드>/*.xmp`, 목록은 `LR/README.md`). `lr.js` 변환 도구의 입력 |
 | `tools/make-lr.html` | `LR`로 `lr.js`를 만드는 변환 도구, 브라우저용 |
 | `tools/LrExport.java`, `tools/make-lr.bat` | 같은 변환 도구의 Java 버전(Java 11 이상)과 더블클릭 실행 파일(Windows) |
+| `.claude/skills/filmweb-workflow/` | Claude Code용 작업 절차 스킬(Lightroom 프로필 추가, 수정 후 검증, RAW 현상·변환 도구 수정). 페이지와는 상관없음 |
 
 `assets/`, `LR/`, `tools/`는 필름 목록을 바꿀 때만 씁니다. 사진에 색감을 입히는 데는 필요 없습니다.
 

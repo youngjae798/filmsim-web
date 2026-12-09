@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: smooth-passes
+expected_outcome: |
+  두 도구 동시 수정, 수정 전 재현 확인, Java/브라우저 해시 비교, 기준값 재측정, 사진 눈 확인을 포함한 계획.
