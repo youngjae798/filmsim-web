@@ -143,7 +143,7 @@ public class LrExport {
         return " {n:" + str(name) + ",b:" + str("LR_" + brand) + ",k:\"\",d:" + d + ",t:\"" + Base64.getEncoder().encodeToString(t) + "\"},\n";
     }
 
-    // Tables from Cobalt-Image (primaries 4, gamma 4) are in Rec. 2020 with the BT.709/2020 curve (4.5 v below 0.018,
+    // Tables with primaries 4 and gamma 4 are in Rec. 2020 with the BT.709/2020 curve (4.5 v below 0.018,
     // 1.0993 v^0.45 - 0.0993 above); the page only reads ProPhoto RGB with gamma 1.8. So each ProPhoto grid point is taken
     // to Rec. 2020 (white-preserving matrix, out of range clipped to 0..1, as Camera Raw clips), looked up in the table
     // with trilinear interpolation, and taken back. The look is the table's; only the grid is new. The coding of "4" is

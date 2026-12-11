@@ -153,7 +153,7 @@
     return v[q + (x - p) * step];
   }
 
-  // Tables from Cobalt-Image (primaries 4, gamma 4) are in Rec. 2020 with the BT.709/2020 curve (4.5 v below 0.018,
+  // Tables with primaries 4 and gamma 4 are in Rec. 2020 with the BT.709/2020 curve (4.5 v below 0.018,
   // 1.0993 v^0.45 - 0.0993 above); the page only reads ProPhoto RGB with gamma 1.8. Each ProPhoto grid point is taken to
   // Rec. 2020, looked up in the table (trilinear) and taken back. Same sums as LrExport.fromRec2020().
   var PRO_TO_2020 = [1.20057829945, -0.0574594017959, -0.143118897652,
