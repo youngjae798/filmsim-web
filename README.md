@@ -271,6 +271,10 @@ RGB 표가 들어 있는 Look 프로필(ProPhoto RGB, 감마 1.8)만 읽을 수 
 
 바꾸려면 두 도구의 `BRAND_ORDER`(브랜드 순서)와 `FILE_ORDER`(브랜드 안에서 앞에 둘 파일)를 함께 고칩니다.
 
+**iOS 앱과 맞추기**: 아이폰 앱(`FILM_IOS`)이 `films.js`, `lr.js`를 JSON으로 내보내 쓰므로, 이 두 파일이 바뀌면 `FILM_IOS` 폴더에서
+`node tools/export-data.js ../FILM_WEB`와 `node tools/make-golden.js ../FILM_WEB`를 다시 돌려야 합니다(자세한 내용은 `FILM_IOS/README.md`의 "데이터 갱신 기록").
+- 2026-12-11: Lightroom 프로필 32종을 사이트 2026-12-09판으로 갱신한 뒤 `FILM_IOS`에도 반영했습니다.
+
 ## 출처
 
 - 필름 색감과 계산 방식은 [sonyalpha-film](https://github.com/jegly/sonyalpha-film)(GPL-3.0)의 FilmSim 앱에서 가져왔습니다.
