@@ -47,6 +47,8 @@ FilmSim 카메라 앱의 필름 색감(238종)과 Lightroom 프로필(32종)을 
 - `lr.js`: `LR/<브랜드>/*.xmp`에서 `tools/make-lr.html` 또는 `tools/LrExport.java`로 만듭니다. `window.LR_FILMS`.
   필드는 `n` 이름(앞에 붙은 브랜드 이름은 뺌), `b` 브랜드(`LR_<폴더 이름>`), `k` 빈 값, `d` 표 한 변 크기,
   `t` 3D 표(base64, u16 × d³ × RGB, 빨강이 가장 느리게 바뀜, 0..65535 = ProPhoto RGB 감마 1.8, 다듬고 파랑 끝 절벽을 고친 값)입니다.
+  `.xmp` 표가 Rec. 2020(primaries 4, gamma 4)이면 변환 도구가 읽을 때 `fromRec2020()`으로 ProPhoto 감마 1.8 격자에 옮기고 나서 다듬습니다
+  (2026-12-11 받은 판의 24종. 코드 4 곡선은 BT.709/2020으로 읽으며 Adobe 문서가 아니라 pch/rawmakase의 실측 메모에 근거함, `LR/README.md`). 두 도구가 같은 식을 씁니다(Java는 `StrictMath`).
 
 변환 도구와 그 입력(페이지는 읽지 않음):
 
@@ -65,7 +67,16 @@ FilmSim 카메라 앱의 필름 색감(238종)과 Lightroom 프로필(32종)을 
 
 - 출처는 https://erlla.github.io/sony-a7m4-custom-firmware/ 의 `filters/<브랜드>/<이름>.xmp`입니다(브랜드 폴더는 `fuji`, `kodak`, `leica`, `ricoh`).
   받은 파일을 `LR/<브랜드>/`(`Fujifilm`, `Kodak`, `Leica`, `Ricoh`)에 넣고 `lr.js`를 다시 만든 뒤, `LR/README.md` 표(ΔE00, 날짜는 그 페이지 값, 행 순서는 `lr.js`와 같게)를 고칩니다.
-- Ricoh Positive/Negative는 원본 이름이 중국어(`理光正片`/`理光负片`)라 `.xmp`의 `crs:Name`을 영어로 바꿔 두었습니다. 다시 받을 때 덮어쓰지 않습니다.
+- Ricoh Positive/Negative는 사이트 목록 이름이 중국어(`理光正片`/`理光负片`)입니다. 2026-12-09판부터 Fujifilm·Kodak·Leica의 `.xmp` 이름도 `Fuji Provia`,
+  `Elite Kodak Gold200 B` 식으로 바뀌어서 `LR/README.md` 표의 "프로필 이름"으로 `crs:Name`을 되돌려 두었습니다. 다시 받을 때 덮어쓰지 않고 이름을 다시 맞춥니다.
+- **2026-12-09판 표 (2026-12-11 반영)**: 아래 "Lightroom 표 다듬기"·"파랑 끝 절벽"·"노이즈 억제"의 기준값은 그 전(2026-11) 표로 잰 것이고 새 표로는 다시 재지 않았습니다.
+  새 표에서 확인한 것:
+  - 두 변환 도구 출력이 바이트 단위로 같음(SHA-256 `dde54ce2…fa36`, 파일을 거꾸로 넣어도), 컬러 표 마지막 세 파랑 칸 낙차 최대 8.2(8비트), ACROS·Hard Monotone 회색 오차 0.
+  - 합성 그림(하늘·인형색 음영·피부·물, `P1000059`/`P1000099`는 이 PC에 없었음)에 입혀 보면 얼룩·줄무늬·보라 띠는 없고, 예전 Positive Film의 인형색 연보라 얼룩은 사라짐.
+  - **하늘의 빨강 노이즈가 예전 표보다 큼**(guard 뒤 "화소 − 7×7 평균" 표준편차, 원본 1.8): M9 Standard 2.5 → 4.75, Portra 400 B 2.5 → 5.26, Velvia 1.5 → 4.55,
+    PROVIA 1.7 → 3.5, Positive Film 1.9 → 3.1(CLASSIC CHROME만 3.5 → 3.2). Kodak도 같으니 변환 때문이 아니라 새 표가 하늘색에서 빨강 반응이 가파른 것으로 보임.
+  - Fujifilm 하늘색이 파랑에서 청록 쪽으로 옮겨 감(PROVIA, CLASSIC CHROME). 새 원본 룩인지 코드 4 곡선 해석 탓인지 모름.
+  - 실제 사진(LX2 JPG)으로는 못 봄. 실제 하늘 사진으로 기준값을 다시 재고, 필요하면 guard 값(`GUARD_GAIN`, `GUARD_R`)을 사용자와 상의해 조정합니다.
 
 ## 브랜드 이름과 순서
 

@@ -153,6 +153,52 @@
     return v[q + (x - p) * step];
   }
 
+  // Tables from Cobalt-Image (primaries 4, gamma 4) are in Rec. 2020 with the BT.709/2020 curve (4.5 v below 0.018,
+  // 1.0993 v^0.45 - 0.0993 above); the page only reads ProPhoto RGB with gamma 1.8. Each ProPhoto grid point is taken to
+  // Rec. 2020, looked up in the table (trilinear) and taken back. Same sums as LrExport.fromRec2020().
+  var PRO_TO_2020 = [1.20057829945, -0.0574594017959, -0.143118897652,
+    -0.0699248319329, 1.08060720511, -0.0106823731784, 0.00553660045796, -0.0407763935657, 1.03523979311];
+  var REC2020_TO_PRO = [0.835238682269, 0.0487885567800, 0.115972760951,
+    0.0540241983118, 0.928921807792, 0.0170539938967, -0.00233904348968, 0.0363277751984, 0.966011268291];
+  function oetf(l) { return l < 0.018 ? 4.5 * l : 1.0993 * Math.pow(l, 0.45) - 0.0993; }
+  function eotf(e) { return e < 0.081 ? e / 4.5 : Math.pow((e + 0.0993) / 1.0993, 1 / 0.45); }
+  function clip01(x) { return x < 0 ? 0 : x > 1 ? 1 : x; }
+
+  function fromRec2020(v, d) {
+    var out = new Float64Array(v.length), pos = [0, 0, 0], lin = [0, 0, 0], o = [0, 0, 0];
+    for (var r = 0; r < d; r++) {
+      for (var g = 0; g < d; g++) {
+        for (var b = 0; b < d; b++) {
+          var idx = [r, g, b], c;
+          for (c = 0; c < 3; c++) lin[c] = Math.pow(idx[c] / (d - 1), 1.8);
+          for (c = 0; c < 3; c++) {
+            var s = PRO_TO_2020[c * 3] * lin[0] + PRO_TO_2020[c * 3 + 1] * lin[1] + PRO_TO_2020[c * 3 + 2] * lin[2];
+            pos[c] = oetf(clip01(s)) * (d - 1);
+          }
+          var i0 = [0, 0, 0], w = [0, 0, 0];
+          for (c = 0; c < 3; c++) {
+            i0[c] = Math.min(d - 2, Math.floor(pos[c]));
+            w[c] = pos[c] - i0[c];
+          }
+          o[0] = o[1] = o[2] = 0;
+          for (var k = 0; k < 8; k++) {
+            var dr = k & 1, dg = (k >> 1) & 1, db = (k >> 2) & 1;
+            var wt = (dr ? w[0] : 1 - w[0]) * (dg ? w[1] : 1 - w[1]) * (db ? w[2] : 1 - w[2]);
+            var at3 = (((i0[0] + dr) * d + i0[1] + dg) * d + i0[2] + db) * 3;
+            for (c = 0; c < 3; c++) o[c] += wt * v[at3 + c] / 65535.0;
+          }
+          for (c = 0; c < 3; c++) o[c] = eotf(clip01(o[c]));
+          var at = ((r * d + g) * d + b) * 3;
+          for (c = 0; c < 3; c++) {
+            var s2 = REC2020_TO_PRO[c * 3] * o[0] + REC2020_TO_PRO[c * 3 + 1] * o[1] + REC2020_TO_PRO[c * 3 + 2] * o[2];
+            out[at + c] = Math.pow(clip01(s2), 1 / 1.8) * 65535.0;
+          }
+        }
+      }
+    }
+    return out;
+  }
+
   // Same output as LrExport.entry().
   async function entry(xmp, brand) {
     var id = /crs:RGBTable="([0-9A-Fa-f]+)"/.exec(xmp);
@@ -176,8 +222,9 @@
     var d = u32(raw, 12), n = d * d * d;
     if (d < 2 || d > 64 || raw.length < 16 + n * 6 + 12) throw new Error('표 크기가 잘못됐습니다: ' + d);
     var tail = 16 + n * 6;
-    if (u32(raw, tail) !== 2 || u32(raw, tail + 4) !== 2)
-      throw new Error('ProPhoto RGB, 감마 1.8 표만 지원합니다 (primaries ' + u32(raw, tail) + ', gamma ' + u32(raw, tail + 4) + ')');
+    var rec2020 = u32(raw, tail) === 4 && u32(raw, tail + 4) === 4;
+    if (!rec2020 && (u32(raw, tail) !== 2 || u32(raw, tail + 4) !== 2))
+      throw new Error('ProPhoto RGB 감마 1.8과 Rec. 2020(코드 4) 표만 지원합니다 (primaries ' + u32(raw, tail) + ', gamma ' + u32(raw, tail + 4) + ')');
     var v = new Float64Array(n * 3), q = 16;
     for (var r = 0; r < d; r++) {
       for (var g = 0; g < d; g++) {
@@ -192,6 +239,7 @@
         }
       }
     }
+    if (rec2020) v = fromRec2020(v, d);
     for (var pass = 0; pass < SMOOTH_PASSES; pass++) {
       for (var axis = 0; axis < 3; axis++) v = smooth(v, d, axis);
     }

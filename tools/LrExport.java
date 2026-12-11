@@ -115,8 +115,9 @@ public class LrExport {
         int d = u32(raw, 12), n = d * d * d;
         if (d < 2 || d > 64 || raw.length < 16 + n * 6 + 12) throw new IOException("bad table size " + d);
         int tail = 16 + n * 6;
-        if (u32(raw, tail) != 2 || u32(raw, tail + 4) != 2)
-            throw new IOException("only ProPhoto RGB with gamma 1.8 tables are supported (primaries " + u32(raw, tail) + ", gamma " + u32(raw, tail + 4) + ")");
+        boolean rec2020 = u32(raw, tail) == 4 && u32(raw, tail + 4) == 4;
+        if (!rec2020 && (u32(raw, tail) != 2 || u32(raw, tail + 4) != 2))
+            throw new IOException("only ProPhoto RGB gamma 1.8 and Rec. 2020 (code 4) tables are supported (primaries " + u32(raw, tail) + ", gamma " + u32(raw, tail + 4) + ")");
         double[] v = new double[n * 3];
         int q = 16;
         for (int r = 0; r < d; r++)
@@ -129,6 +130,7 @@ public class LrExport {
                         q += 2;
                     }
                 }
+        if (rec2020) v = fromRec2020(v, d);
         for (int pass = 0; pass < SMOOTH_PASSES; pass++)
             for (int axis = 0; axis < 3; axis++) v = smooth(v, d, axis);
         limitFall(v, d);
@@ -139,6 +141,57 @@ public class LrExport {
             t[2 * i + 1] = (byte) (x >> 8);
         }
         return " {n:" + str(name) + ",b:" + str("LR_" + brand) + ",k:\"\",d:" + d + ",t:\"" + Base64.getEncoder().encodeToString(t) + "\"},\n";
+    }
+
+    // Tables from Cobalt-Image (primaries 4, gamma 4) are in Rec. 2020 with the BT.709/2020 curve (4.5 v below 0.018,
+    // 1.0993 v^0.45 - 0.0993 above); the page only reads ProPhoto RGB with gamma 1.8. So each ProPhoto grid point is taken
+    // to Rec. 2020 (white-preserving matrix, out of range clipped to 0..1, as Camera Raw clips), looked up in the table
+    // with trilinear interpolation, and taken back. The look is the table's; only the grid is new. The coding of "4" is
+    // measured by others, not documented by Adobe (see LR/README.md). Uses StrictMath so tools/make-lr.html (Math.pow) matches.
+    static final double[] PRO_TO_2020 = {1.20057829945, -0.0574594017959, -0.143118897652,
+            -0.0699248319329, 1.08060720511, -0.0106823731784, 0.00553660045796, -0.0407763935657, 1.03523979311};
+    static final double[] REC2020_TO_PRO = {0.835238682269, 0.0487885567800, 0.115972760951,
+            0.0540241983118, 0.928921807792, 0.0170539938967, -0.00233904348968, 0.0363277751984, 0.966011268291};
+
+    static double oetf(double l) { return l < 0.018 ? 4.5 * l : 1.0993 * StrictMath.pow(l, 0.45) - 0.0993; }
+    static double eotf(double e) { return e < 0.081 ? e / 4.5 : StrictMath.pow((e + 0.0993) / 1.0993, 1 / 0.45); }
+    static double clip01(double x) { return x < 0 ? 0 : x > 1 ? 1 : x; }
+
+    static double[] fromRec2020(double[] v, int d) {
+        double[] out = new double[v.length];
+        double[] pos = new double[3];
+        double[] lin = new double[3];
+        double[] o = new double[3];
+        for (int r = 0; r < d; r++)
+            for (int g = 0; g < d; g++)
+                for (int b = 0; b < d; b++) {
+                    int[] idx = {r, g, b};
+                    for (int c = 0; c < 3; c++) lin[c] = StrictMath.pow((double) idx[c] / (d - 1), 1.8);
+                    for (int c = 0; c < 3; c++) {
+                        double s = PRO_TO_2020[c * 3] * lin[0] + PRO_TO_2020[c * 3 + 1] * lin[1] + PRO_TO_2020[c * 3 + 2] * lin[2];
+                        pos[c] = oetf(clip01(s)) * (d - 1);
+                    }
+                    int[] i0 = new int[3];
+                    double[] w = new double[3];
+                    for (int c = 0; c < 3; c++) {
+                        i0[c] = Math.min(d - 2, (int) Math.floor(pos[c]));
+                        w[c] = pos[c] - i0[c];
+                    }
+                    o[0] = o[1] = o[2] = 0;
+                    for (int k = 0; k < 8; k++) {
+                        int dr = k & 1, dg = (k >> 1) & 1, db = (k >> 2) & 1;
+                        double wt = (dr == 1 ? w[0] : 1 - w[0]) * (dg == 1 ? w[1] : 1 - w[1]) * (db == 1 ? w[2] : 1 - w[2]);
+                        int at = (((i0[0] + dr) * d + i0[1] + dg) * d + i0[2] + db) * 3;
+                        for (int c = 0; c < 3; c++) o[c] += wt * v[at + c] / 65535.0;
+                    }
+                    for (int c = 0; c < 3; c++) o[c] = eotf(clip01(o[c]));
+                    int at = ((r * d + g) * d + b) * 3;
+                    for (int c = 0; c < 3; c++) {
+                        double s = REC2020_TO_PRO[c * 3] * o[0] + REC2020_TO_PRO[c * 3 + 1] * o[1] + REC2020_TO_PRO[c * 3 + 2] * o[2];
+                        out[at + c] = StrictMath.pow(clip01(s), 1 / 1.8) * 65535.0;
+                    }
+                }
+        return out;
     }
 
     // The tables wobble from grid point to grid point in places (dark saturated blues most of all), so a smooth gradient
